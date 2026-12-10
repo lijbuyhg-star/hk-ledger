@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
+<title>HK Ledger · 香港多帳本記帳系統</title>
+
+<!-- ── PWA：可加入 iOS / Android 主畫面，開啟時像原生 App ── -->
+<link rel="manifest" href="manifest.webmanifest" />
+<meta name="theme-color" content="#0b1020" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="HK Ledger" />
+<meta name="format-detection" content="telephone=no" />
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+<link rel="icon" href="icons/icon-192.png" />
+<link rel="stylesheet" href="css/styles.css" />
+<script>
+  // 於首次繪製前套用已儲存的主題（淺色 / 深色背景），避免閃爍
+  try {
+    var _th = localStorage.getItem('hk_theme');
+    if (_th === 'light' || _th === 'dark') document.documentElement.setAttribute('data-theme', _th);
+  } catch (e) {}
+</script>
+<!-- 圖表：Chart.js（CDN）。離線時圖表會顯示提示，其餘功能不受影響 -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<!-- Supabase（可選）：僅在 config.js 填了 url/anonKey 時才會被使用 -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+
+<!-- ══════════ 登入 / 註冊門禁（未登入不得進入）══════════ -->
+<div class="auth-gate hidden" id="authGate"><div class="auth-card" id="authCard">
+  <div class="auth-logo"></div>
+  <div style="text-align:center;color:var(--txt-dim);font-size:.82rem"><span class="auth-spin"></span>載入中…</div>
+</div></div>
+
+<!-- ══════════ iOS「加入主畫面」提示 ══════════ -->
+<div class="install-hint hidden" id="installHint">
+  <span>📱 想當成 App 用？點下方「分享」→「加入主畫面」</span>
+  <button class="btn sm ghost" id="installHintClose">知道了</button>
+</div>
+
+<!-- ══════════ 頂部固定欄：帳本切換 + 即時指標 ══════════ -->
+<div class="appbar">
+<header class="topbar">
+  <div class="brand">💰 HK Ledger <small>香港多帳本記帳</small></div>
+
+  <div class="ledger-switch">
+    <label style="margin:0" for="ledgerSelect">帳本</label>
+    <select id="ledgerSelect" style="width:auto"></select>
+    <button class="btn sm" id="btnNewLedger" title="新增帳本">＋帳本</button>
+  </div>
+
+  <div class="kpi-row" id="kpiRow"></div>
+
+  <div class="spacer"></div>
+
+  <div class="kpi" title="全資產折算港幣總淨資產">
+    <div class="lbl">總淨資產 (HKD)</div>
+    <div class="val accent" id="kpiNetAssets">—</div>
+  </div>
+
+  <div class="ledger-switch">
+    <label style="margin:0" for="curSelect">顯示幣別</label>
+    <select id="curSelect" style="width:auto"></select>
+    <button class="btn sm" id="btnFxRefresh" title="查看即時匯率並更新">💱 即時匯率</button>
+  </div>
+
+  <button class="btn sm ghost icon-btn" id="btnTheme" title="切換淺色 / 深色背景">🌙</button>
+
+  <div class="user-box hidden" id="userBox">
+    <span class="user-name" id="userName">👤 —</span>
+    <button class="btn sm ghost" id="btnLogout" title="登出">登出</button>
+  </div>
+</header>
+
+<!-- ══════════ 導航分頁 ══════════ -->
+<nav class="nav" id="mainNav"></nav>
+</div>
+
+<!-- ══════════ 主內容 ══════════ -->
+<main id="view"></main>
+
+<!-- ══════════ 通用彈窗 ══════════ -->
+<div class="overlay" id="overlay"></div>
+<div class="modal" id="modal">
+  <div class="head">
+    <strong id="modalTitle">視窗</strong>
+    <button class="close" id="modalClose">×</button>
+  </div>
+  <div class="body" id="modalBody"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<!-- ══════════ 右下角：傳統手動表單記帳（浮動按鈕）══════════ -->
+<button class="fab" id="fabManual" title="傳統手動表單記帳" aria-label="手動記帳">＋</button>
+
+<!-- ══════════ 隱蔽設定入口（左下角極淡，滑鼠移入才明顯）══════════ -->
+<button class="gear-secret" id="btnSettings" title="設定" aria-label="設定">⚙</button>
+
+<!-- ══════════ 模組化載入（依相依順序）══════════ -->
+<script src="js/config.js"></script>
+<script>
+  // 若已設定 Supabase，於首次繪製前先顯示登入門禁，避免未登入就看到資料
+  var _sb = window.App && App.config && App.config.supabase;
+  if (_sb && _sb.url && _sb.anonKey) {
+    document.getElementById('authGate').classList.remove('hidden');
+    document.body.classList.add('auth-locked');
+  }
+</script>
+<script src="js/data/categories.js"></script>
+<script src="js/core/fmt.js"></script>
+<script src="js/core/currency.js"></script>
+<script src="js/core/store.js"></script>
+<script src="js/core/nlp.js"></script>
+<script src="js/core/ai.js"></script>
+<script src="js/core/settlement.js"></script>
+<script src="js/core/supabase.js"></script>
+<script src="js/core/sync.js"></script>
+
+<script src="js/views/dashboard.js"></script>
+<script src="js/views/staging.js"></script>
+<script src="js/views/input.js"></script>
+<script src="js/views/accounts.js"></script>
+<script src="js/views/groups.js"></script>
+<script src="js/views/reports.js"></script>
+
+<script src="js/app.js"></script>
+</body>
+</html>
