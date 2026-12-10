@@ -1,0 +1,43 @@
+name: Deploy HK Ledger to GitHub Pages
+
+# 只要 push 到 main，或手動觸發，就會把 hk-finance 資料夾部署成網站
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'hk-finance/**'
+      - '.github/workflows/deploy-pages.yml'
+  workflow_dispatch:
+
+# GitHub Pages 部署所需權限
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 同時間只保留一次部署
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 取出原始碼
+        uses: actions/checkout@v4
+
+      - name: 設定 GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: 打包網站（hk-finance 作為網站根目錄）
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: hk-finance
+
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
