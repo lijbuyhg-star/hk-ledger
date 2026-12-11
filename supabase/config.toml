@@ -1,0 +1,4 @@
+project_id = "hk-ledger"
+
+[functions.ai]
+verify_jwt = false

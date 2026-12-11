@@ -9,7 +9,7 @@
 ## 一、快速開始（3 種模式）
 
 ### 模式 A：本機示範（最快，無需後端）
-直接用瀏覽器開啟 `hk-finance/index.html` 即可。資料存於瀏覽器 localStorage，
+直接用瀏覽器開啟 `index.html` 即可。資料存於瀏覽器 localStorage，
 全新安裝為空白狀態（1 個預設帳本「我的帳本」，尚無帳戶 / 交易 / 預算）。
 
 > 建議用本機伺服器以避免少數瀏覽器的 `file://` 限制：
@@ -105,7 +105,7 @@ const { data } = await supabase.functions.invoke('ai', {
 ## 五、專案結構
 
 ```
-hk-finance/
+（專案根目錄）
 ├─ index.html                # 外殼：頂部欄 / 導航 / 彈窗
 ├─ css/styles.css
 ├─ js/
