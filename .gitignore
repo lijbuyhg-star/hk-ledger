@@ -10,7 +10,6 @@ Desktop.ini
 
 # ── 依賴與建置產物 ────────────────────────
 node_modules/
-dist/
 build/
 *.log
 npm-debug.log*
