@@ -3,7 +3,7 @@
  * 讓 App 可「加入主畫面」並離線開啟：同源資源採 network-first，
  * 失敗時回退快取；跨域請求（CDN / Supabase / NVIDIA）一律不攔截。
  * ============================================================ */
-const CACHE = 'hkledger-v1';
+const CACHE = 'hkledger-v21';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest',
   './css/styles.css',
@@ -12,7 +12,6 @@ const ASSETS = [
   './js/core/fmt.js',
   './js/core/currency.js',
   './js/core/store.js',
-  './js/core/nlp.js',
   './js/core/ai.js',
   './js/core/settlement.js',
   './js/core/supabase.js',
@@ -23,6 +22,7 @@ const ASSETS = [
   './js/views/accounts.js',
   './js/views/groups.js',
   './js/views/reports.js',
+  './js/views/chat.js',
   './js/app.js',
   './icons/icon-192.png',
   './icons/icon-512.png',

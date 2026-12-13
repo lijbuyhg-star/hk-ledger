@@ -38,6 +38,10 @@ App.store = (function () {
       goals: [], groups: [], groupEntries: [],
       activeLedgerId: ledId,
       displayCurrency: 'HKD',
+      _trash: [],
+      _customCats: [],
+      _removedCats: [],
+      _people: [],
       _meta: { version: VERSION, createdAt: new Date().toISOString() },
     };
   }
@@ -48,9 +52,14 @@ App.store = (function () {
       try { state = JSON.parse(raw); } catch (e) { state = emptyState(); }
       // 版本不符或結構異常時重置為乾淨狀態
       if (!state || !state.ledgers || !state._meta || state._meta.version !== VERSION) state = emptyState();
+      if (!Array.isArray(state._trash)) state._trash = [];   // 向後相容：舊資料沒有垃圾桶欄位
+      if (!Array.isArray(state._customCats)) state._customCats = [];   // 向後相容：舊資料沒有自訂分類
+      if (!Array.isArray(state._removedCats)) state._removedCats = []; // 向後相容：已刪除的預設分類
+      if (!Array.isArray(state._people)) state._people = [];           // 向後相容：人物名單
     } else {
       state = emptyState();
     }
+    App.data.rebuild(state._customCats, state._removedCats);
     persist();
   }
 
@@ -60,6 +69,10 @@ App.store = (function () {
     state = Object.assign(emptyState(), next);
     state._meta = { version: VERSION, createdAt: (state._meta && state._meta.createdAt) || new Date().toISOString() };
     if (!state.ledgers.some(l => l.id === state.activeLedgerId)) state.activeLedgerId = state.ledgers[0].id;
+    if (!Array.isArray(state._customCats)) state._customCats = [];
+    if (!Array.isArray(state._removedCats)) state._removedCats = [];
+    if (!Array.isArray(state._people)) state._people = [];
+    App.data.rebuild(state._customCats, state._removedCats);
     notify('sync');
   }
 
@@ -83,11 +96,12 @@ App.store = (function () {
     return state.accounts.filter(a => a.ledgerId === id);
   }
   function stagingOf(ledgerId) {
-    // staging 項目以 accountId 所屬帳本歸類
+    // staging 項目以「來源帳戶所屬帳本」歸類；無帳戶時用項目自帶的 ledgerId，
+    // 不再回落至當前帳本，避免未綁定的項目同時出現在每個帳本。
     const id = ledgerId || state.activeLedgerId;
     return state.staging.filter(s => {
       const acct = accountById(s.accountId);
-      return acct ? acct.ledgerId === id : id === state.activeLedgerId;
+      return (acct ? acct.ledgerId : s.ledgerId) === id;
     });
   }
 
@@ -104,13 +118,33 @@ App.store = (function () {
     const id = ledgerId || state.activeLedgerId;
     const mk = monthKey || App.fmt.monthKey(new Date());
     let income = 0, expense = 0;
-    state.transactions.forEach(t => {
-      if (t.ledgerId !== id) return;
+    const add = (t) => {
       if (App.fmt.monthKey(new Date(t.date)) !== mk) return;
       if (t.type === 'income') income += t.amountHKD;
       else expense += t.amountHKD;
-    });
+    };
+    state.transactions.forEach(t => { if (t.ledgerId === id) add(t); });
+    groupFlows(id).forEach(add);   // 群組墊支／還款也計入「我」的收支
     return { income, expense, net: income - expense };
+  }
+
+  /** 「別人還錢給我」性質之收入分類：一次性收回，非固定收入 */
+  const REPAY_INCOME_CATS = ['loan_in', 'grp_repay_in'];
+
+  /** 指定帳本、指定月之「別人還錢給我」收入（HKD）— 供 AI 趨勢預測排除一次性還款 */
+  function repaymentIncome(ledgerId, monthKey) {
+    const id = ledgerId || state.activeLedgerId;
+    const mk = monthKey || App.fmt.monthKey(new Date());
+    let sum = 0;
+    const add = (t) => {
+      if (t.type !== 'income') return;
+      if (REPAY_INCOME_CATS.indexOf(t.categoryId) < 0) return;
+      if (App.fmt.monthKey(new Date(t.date)) !== mk) return;
+      sum += t.amountHKD;
+    };
+    state.transactions.forEach(t => { if (t.ledgerId === id) add(t); });
+    groupFlows(id).forEach(add);
+    return sum;
   }
 
   /** 期間收支（近 N 天）*/
@@ -118,11 +152,12 @@ App.store = (function () {
     const id = ledgerId || state.activeLedgerId;
     const from = new Date(); from.setDate(from.getDate() - sinceDays);
     let income = 0, expense = 0;
-    state.transactions.forEach(t => {
-      if (t.ledgerId !== id) return;
+    const add = (t) => {
       if (new Date(t.date) < from) return;
       if (t.type === 'income') income += t.amountHKD; else expense += t.amountHKD;
-    });
+    };
+    state.transactions.forEach(t => { if (t.ledgerId === id) add(t); });
+    groupFlows(id).forEach(add);
     return { income, expense, net: income - expense };
   }
 
@@ -130,11 +165,13 @@ App.store = (function () {
     const id = ledgerId || state.activeLedgerId;
     const mk = monthKey || App.fmt.monthKey(new Date());
     const map = {};
-    state.transactions.forEach(t => {
-      if (t.ledgerId !== id || t.type !== 'expense') return;
+    const add = (t) => {
+      if (t.type !== 'expense') return;
       if (App.fmt.monthKey(new Date(t.date)) !== mk) return;
       map[t.categoryId] = (map[t.categoryId] || 0) + t.amountHKD;
-    });
+    };
+    state.transactions.forEach(t => { if (t.ledgerId === id) add(t); });
+    groupFlows(id).forEach(add);
     return map;
   }
 
@@ -142,12 +179,39 @@ App.store = (function () {
     const id = ledgerId || state.activeLedgerId;
     const mk = monthKey || App.fmt.monthKey(new Date());
     const map = {};
-    state.transactions.forEach(t => {
-      if (t.ledgerId !== id || t.type !== 'expense') return;
+    const add = (t) => {
+      if (t.type !== 'expense') return;
       if (mk !== 'all' && App.fmt.monthKey(new Date(t.date)) !== mk) return;
       map[t.merchant] = (map[t.merchant] || 0) + t.amountHKD;
-    });
+    };
+    state.transactions.forEach(t => { if (t.ledgerId === id) add(t); });
+    groupFlows(id).forEach(add);
     return Object.entries(map).sort((a, b) => b[1] - a[1]);
+  }
+
+  /**
+   * 群組墊支／還款 → 現金流（僅用於金額統計，不影響帳戶餘額、不寫入交易清單）。
+   * 簡化邏輯（不看方向，適用於所有群組）：
+   *   - 還款（還錢） → 收入
+   *   - 墊支（借錢） → 支出
+   */
+  function groupFlows(ledgerId) {
+    const id = ledgerId || state.activeLedgerId;
+    const out = [];
+    state.groups.forEach(g => {
+      if (g.ledgerId !== id) return;
+      state.groupEntries.forEach(e => {
+        if (e.groupId !== g.id) return;
+        const amt = Number(e.amountHKD || 0);
+        if (!amt) return;
+        if (e.type === 'repayment') {
+          out.push({ id: 'gf_' + e.id, date: e.date, type: 'income', amountHKD: amt, categoryId: 'grp_repay_in', merchant: g.name });
+        } else {
+          out.push({ id: 'gf_' + e.id, date: e.date, type: 'expense', amountHKD: amt, categoryId: 'grp_advance', merchant: g.name });
+        }
+      });
+    });
+    return out;
   }
 
   // ── 變更：帳本 ───────────────────────────────────────────
@@ -163,13 +227,36 @@ App.store = (function () {
   // ── 變更：帳戶 ───────────────────────────────────────────
   function addAccount(a) {
     a.id = a.id || newId();
+    // 記錄期初餘額，供「重算餘額」建立 餘額 = 期初 + 交易淨額 的不變式
+    if (a.openingBalance == null) a.openingBalance = Number(a.balance) || 0;
     state.accounts.push(a); notify('account'); return a.id;
   }
   function updateAccount(id, patch) {
-    const a = accountById(id); if (!a) return; Object.assign(a, patch); notify('account');
+    const a = accountById(id); if (!a) return;
+    // 手動改餘額時，同步平移期初餘額，避免之後重算把改動洗掉
+    if (patch.balance != null && patch.balance !== a.balance) {
+      const delta = Number(patch.balance) - Number(a.balance);
+      a.openingBalance = Math.round(((Number(a.openingBalance) || 0) + delta) * 100) / 100;
+    }
+    Object.assign(a, patch); notify('account');
   }
   function deleteAccount(id) {
     state.accounts = state.accounts.filter(a => a.id !== id); notify('account');
+  }
+  /** 從交易重算各帳戶餘額（餘額 = 期初餘額 + 該帳戶交易淨變動）。
+   *  可修正「餘額與交易不一致」的情況（如舊版刪除未回補）。
+   *  回傳被修正的帳戶數。 */
+  function recalcBalances() {
+    let changed = 0;
+    state.accounts.forEach(a => {
+      const net = txNetOfAccount(a);
+      // 首次：以期初 = 目前餘額 − 交易淨額，確保第一次重算不會無故改動既有餘額
+      if (a.openingBalance == null) a.openingBalance = Math.round((a.balance - net) * 100) / 100;
+      const next = Math.round((Number(a.openingBalance) + net) * 100) / 100;
+      if (next !== a.balance) { a.balance = next; changed++; }
+    });
+    notify('account');
+    return changed;
   }
 
   // ── 變更：待驗證區 ───────────────────────────────────────
@@ -193,7 +280,29 @@ App.store = (function () {
   }
   function removeStaging(id) { state.staging = state.staging.filter(s => s.id !== id); notify('staging'); }
 
-  /** 確認入帳：扣除帳戶餘額並建立正式交易 */
+  /** 依交易類型對其帳戶餘額套用（sign=1 入帳）或反向沖銷（sign=-1）。
+   *  入帳與刪除／還原共用同一套算法，確保餘額與交易始終對稱。 */
+  function applyBalance(tx, sign) {
+    const acct = accountById(tx.accountId);
+    if (!acct) return;
+    const amt = tx.amountHKD != null ? tx.amountHKD : App.currency.toHKD(tx.amount, tx.currency);
+    const delta = (tx.type === 'income' ? amt : -amt) * (sign || 1);
+    acct.balance = Math.round((acct.balance + App.currency.fromHKD(delta, acct.currency)) * 100) / 100;
+  }
+
+  /** 某帳戶所有正式交易的淨變動（換算為該帳戶幣別）*/
+  function txNetOfAccount(acct) {
+    let net = 0;
+    state.transactions.forEach(t => {
+      if (t.accountId !== acct.id) return;
+      const amt = t.amountHKD != null ? t.amountHKD : App.currency.toHKD(t.amount, t.currency);
+      const delta = t.type === 'income' ? amt : -amt;
+      net += App.currency.fromHKD(delta, acct.currency);
+    });
+    return Math.round(net * 100) / 100;
+  }
+
+  /** 確認入帳：建立正式交易並套用帳戶餘額 */
   function postStaging(id) {
     const it = state.staging.find(s => s.id === id); if (!it) return null;
     const acct = accountById(it.accountId);
@@ -206,10 +315,7 @@ App.store = (function () {
       splits: it.splits || null, source: it.source || 'manual',
     };
     state.transactions.push(tx);
-    if (acct) {
-      const delta = tx.type === 'income' ? it.amountHKD : -it.amountHKD;
-      acct.balance = Math.round((acct.balance + App.currency.fromHKD(delta, acct.currency)) * 100) / 100;
-    }
+    applyBalance(tx, 1);
     state.staging = state.staging.filter(s => s.id !== id);
     notify('post'); return tx;
   }
@@ -226,15 +332,130 @@ App.store = (function () {
     t.type = t.type || App.data.getCategory(t.categoryId).type;
     t.ledgerId = t.ledgerId || state.activeLedgerId;
     state.transactions.push(t);
-    const acct = accountById(t.accountId);
-    if (acct) {
-      const delta = t.type === 'income' ? t.amountHKD : -t.amountHKD;
-      acct.balance = Math.round((acct.balance + App.currency.fromHKD(delta, acct.currency)) * 100) / 100;
-    }
+    applyBalance(t, 1);
     notify('transaction'); return t.id;
   }
+  // ── 垃圾桶：交易改為「軟刪除」，誤刪可還原 ─────────────────
+  const TRASH_MAX = 100;
+
+  function pushTrash(items) {
+    if (!Array.isArray(state._trash)) state._trash = [];
+    const at = new Date().toISOString();
+    items.forEach(t => state._trash.unshift(Object.assign({}, t, { _deletedAt: at })));
+    if (state._trash.length > TRASH_MAX) state._trash.length = TRASH_MAX;
+  }
+
   function deleteTransaction(id) {
-    state.transactions = state.transactions.filter(t => t.id !== id); notify('transaction');
+    const t = state.transactions.find(x => x.id === id);
+    if (!t) return;
+    state.transactions = state.transactions.filter(x => x.id !== id);
+    applyBalance(t, -1);          // 對稱沖銷：刪除時把餘額加／減回去
+    pushTrash([t]);
+    notify('transaction');
+  }
+  /** 批次刪除多筆交易（一次通知，供多選刪除使用） */
+  function deleteTransactions(ids) {
+    const set = new Set(ids || []);
+    if (!set.size) return;
+    const removed = state.transactions.filter(t => set.has(t.id));
+    state.transactions = state.transactions.filter(t => !set.has(t.id));
+    removed.forEach(t => applyBalance(t, -1));   // 逐筆對稱沖銷餘額
+    pushTrash(removed);
+    notify('transaction');
+  }
+
+  /** 垃圾桶清單（最近刪除在前）*/
+  function trashOf() { return (state._trash || []).slice(); }
+  /** 還原某筆已刪除的交易 */
+  function restoreTrash(id) {
+    const arr = state._trash || [];
+    const i = arr.findIndex(t => t.id === id);
+    if (i < 0) return false;
+    const t = arr.splice(i, 1)[0];
+    delete t._deletedAt;
+    state.transactions.push(t);
+    applyBalance(t, 1);           // 還原時重新套用一次餘額變動
+    notify('transaction');
+    return true;
+  }
+  /** 永久刪除垃圾桶中的某一筆 */
+  function purgeTrash(id) {
+    const before = (state._trash || []).length;
+    state._trash = (state._trash || []).filter(t => t.id !== id);
+    if (state._trash.length !== before) notify('transaction');
+  }
+  /** 清空整個垃圾桶（無法還原）*/
+  function clearTrash() { state._trash = []; notify('transaction'); }
+
+  // ── 變更：自訂分類（含子分類，兩層）─────────────────────
+  function customCategories() { return (state._customCats || []).slice(); }
+  function addCustomCategory(def) {
+    if (!Array.isArray(state._customCats)) state._customCats = [];
+    const item = {
+      id: 'c_' + newId().slice(0, 8),
+      name: def.name || '自訂分類',
+      icon: def.icon || '🏷️',
+      type: def.type === 'income' ? 'income' : 'expense',
+      color: def.color || '#38bdf8',
+      parentId: def.parentId || null,
+    };
+    state._customCats.push(item);
+    App.data.rebuild(state._customCats, state._removedCats);
+    notify('category'); return item.id;
+  }
+  function updateCustomCategory(id, patch) {
+    const it = (state._customCats || []).find(c => c.id === id);
+    if (!it) return false;
+    Object.assign(it, patch);
+    App.data.rebuild(state._customCats, state._removedCats);
+    notify('category'); return true;
+  }
+  /** 刪除自訂分類；若有子分類會一併移除。已記帳的交易分類將顯示為「未分類」。 */
+  function deleteCustomCategory(id) {
+    const before = (state._customCats || []).length;
+    state._customCats = (state._customCats || []).filter(c => c.id !== id && c.parentId !== id);
+    if (state._customCats.length === before) return false;
+    App.data.rebuild(state._customCats, state._removedCats);
+    notify('category'); return true;
+  }
+
+  // ── 變更：預設（內建）分類的刪除 / 還原（永久記憶於本機）────
+  function removedCategories() { return (state._removedCats || []).slice(); }
+  /** 刪除預設分類（記入 _removedCats，不再出現於選擇器）；其下的自訂子分類一併移除。 */
+  function removeBuiltinCategory(id) {
+    if (!Array.isArray(state._removedCats)) state._removedCats = [];
+    if (!App.data.builtin.some(c => c.id === id) || state._removedCats.includes(id)) return false;
+    state._removedCats.push(id);
+    state._customCats = (state._customCats || []).filter(c => c.parentId !== id);
+    App.data.rebuild(state._customCats, state._removedCats);
+    notify('category'); return true;
+  }
+  /** 還原先前刪除的預設分類。 */
+  function restoreBuiltinCategory(id) {
+    const before = (state._removedCats || []).length;
+    state._removedCats = (state._removedCats || []).filter(x => x !== id);
+    if (state._removedCats.length === before) return false;
+    App.data.rebuild(state._customCats, state._removedCats);
+    notify('category'); return true;
+  }
+
+  // ── 人物名單（借錢清單用；可預先建立對象）──────────────────
+  function peopleOf(ledgerId) {
+    const id = ledgerId || state.activeLedgerId;
+    return (state._people || []).filter(p => p.ledgerId === id);
+  }
+  function addPerson(name, ledgerId) {
+    if (!Array.isArray(state._people)) state._people = [];
+    name = String(name == null ? '' : name).trim();
+    if (!name) return null;
+    const id = ledgerId || state.activeLedgerId;
+    if (state._people.some(p => p.ledgerId === id && p.name === name)) return null;
+    const p = { id: newId(), name, ledgerId: id };
+    state._people.push(p); notify('people'); return p.id;
+  }
+  function removePerson(pid) {
+    state._people = (state._people || []).filter(p => p.id !== pid);
+    notify('people');
   }
 
   // ── 變更：預算與目標 ─────────────────────────────────────
@@ -251,6 +472,7 @@ App.store = (function () {
   }
   function addGoal(g) { g.id = g.id || newId(); state.goals.push(g); notify('goal'); }
   function updateGoal(id, patch) { const g = state.goals.find(x => x.id === id); if (g) { Object.assign(g, patch); notify('goal'); } }
+  function deleteGoal(id) { state.goals = state.goals.filter(g => g.id !== id); notify('goal'); }
 
   // ── 變更：群組 ───────────────────────────────────────────
   function groupsOf(ledgerId) {
@@ -292,20 +514,58 @@ App.store = (function () {
     state.groups.push(g); notify('group'); return g.id;
   }
   function addGroupEntry(e) { e.id = e.id || newId(); state.groupEntries.push(e); notify('group'); return e.id; }
+  function updateGroupEntry(id, patch) {
+    const e = state.groupEntries.find(x => x.id === id);
+    if (!e) return false;
+    Object.assign(e, patch);
+    notify('group');
+    return true;
+  }
   function removeGroupEntry(id) { state.groupEntries = state.groupEntries.filter(e => e.id !== id); notify('group'); }
+  /** 刪除整個群組及其所有墊支 / 還款紀錄 */
+  function removeGroup(id) {
+    state.groups = state.groups.filter(g => g.id !== id);
+    state.groupEntries = state.groupEntries.filter(e => e.groupId !== id);
+    notify('group');
+  }
+
+  /** 從群組刪除某位成員；同時移除涉及該成員的墊支 / 還款紀錄，避免清算失衡。
+   *  防呆：不可刪除代表「我」的成員；刪除後群組至少須剩 2 位成員。
+   *  回傳 { ok, msg }。 */
+  function removeGroupMember(groupId, memberId) {
+    const g = groupById(groupId);
+    if (!g) return { ok: false, msg: '找不到群組' };
+    const m = g.members.find(x => x.id === memberId);
+    if (!m) return { ok: false, msg: '找不到成員' };
+    const me = myMemberOf(g);
+    if (me && m.id === me.id) return { ok: false, msg: '不可刪除代表「我」的成員' };
+    if (g.members.length <= 2) return { ok: false, msg: '群組至少需要 2 位成員' };
+    const involved = (e) => e.groupId === groupId &&
+      (e.payer === memberId || e.from === memberId || e.to === memberId ||
+        (e.shares && Object.prototype.hasOwnProperty.call(e.shares, memberId)));
+    const n = state.groupEntries.filter(involved).length;
+    g.members = g.members.filter(x => x.id !== memberId);
+    state.groupEntries = state.groupEntries.filter(e => !involved(e));
+    notify('group');
+    return { ok: true, msg: '已刪除成員' + (n ? '，並移除 ' + n + ' 筆相關紀錄' : '') };
+  }
 
   // ── 重設：清空為全新狀態（刪除所有資料）──────────────────
   function resetToEmpty() { state = emptyState(); notify('reset'); }
 
   return {
     init: load, get, subscribe, notify, replaceState, newId, isUuid, ledger, ledgerTransactions, accountById, accountsOf,
-    stagingOf, accountHKD, netAssetsHKD, monthTotals, periodTotals, categorySpend, merchantRank,
+    stagingOf, accountHKD, netAssetsHKD, monthTotals, periodTotals, categorySpend, merchantRank, groupFlows, repaymentIncome,
     setActiveLedger, setDisplayCurrency, addLedger,
-    addAccount, updateAccount, deleteAccount,
+    addAccount, updateAccount, deleteAccount, recalcBalances,
     addStaging, updateStaging, removeStaging, postStaging, postAllStaging,
-    addTransaction, deleteTransaction,
-    budgetOf, setBudgetTotal, setCategoryBudget, goalsOf, addGoal, updateGoal,
-    groupsOf, groupById, groupEntriesOf, addGroup, addGroupEntry, removeGroupEntry, myMemberOf, groupNetOf,
+    addTransaction, deleteTransaction, deleteTransactions,
+    trashOf, restoreTrash, purgeTrash, clearTrash,
+    customCategories, addCustomCategory, updateCustomCategory, deleteCustomCategory,
+    removedCategories, removeBuiltinCategory, restoreBuiltinCategory,
+    peopleOf, addPerson, removePerson,
+    budgetOf, setBudgetTotal, setCategoryBudget, goalsOf, addGoal, updateGoal, deleteGoal,
+    groupsOf, groupById, groupEntriesOf, addGroup, addGroupEntry, updateGroupEntry, removeGroupEntry, removeGroup, removeGroupMember, myMemberOf, groupNetOf,
     resetToEmpty,
   };
 })();

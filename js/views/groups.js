@@ -1,177 +1,296 @@
 /* ============================================================
- * views/groups.js — 群組與借貸清算（最佳清算路徑計算器）
- *   支援兩種紀錄：墊支（payer 先付、成員分擔）、還款（欠款人把錢還給墊付人）。
- *   「我」＝建立群組時第一位成員（標記 isMe），用於彙總個人應收／應付。
+ * views/groups.js — 借錢清單
+ *   借貸以「普通交易」記錄，並在本頁直接新增（不跳傳統手動表單）。
+ *   每筆借貸會記錄「動作」：
+ *     - 借出 / 還錢 → 支出（錢由我付出）
+ *     - 收回 / 借入 → 收入（錢流入我）
+ *   淨額 = 借出 + 還錢 − 收回 − 借入（正值＝對方欠我，負值＝我欠對方）。
+ *   本頁把所有借貸紀錄「依對象（人）」分組，頂部提供人物總覽（可新增人物、按人篩選），
+ *   並保留舊群組墊支／還款紀錄。
  * ============================================================ */
 window.App = window.App || {}; App.views = App.views || {};
 
 App.views.groups = {
-  title: '群組清算',
-  _selected: null,
+  title: '借錢清單',
+  _filter: null,   // 目前篩選的人物名稱（null = 全部）
+
+  // 借貸動作定義：isIncome=false → 支出（loan_out）；true → 收入（loan_in）
+  _actions: {
+    lend:    { label: '借出', icon: '🤝', isIncome: false, desc: '我借錢給對方' },
+    repay:   { label: '還錢', icon: '💸', isIncome: false, desc: '我還錢給對方' },
+    borrow:  { label: '借入', icon: '📥', isIncome: true,  desc: '我向對方借錢' },
+    collect: { label: '收回', icon: '💰', isIncome: true,  desc: '對方還錢給我' },
+  },
 
   render(root) {
     const S = App.store, fmt = App.fmt;
-    const groups = S.groupsOf(S.get().activeLedgerId);
-    let g = groups.find(x => x.id === this._selected) || groups[0];
-    this._selected = g ? g.id : null;
+    const led = S.get().activeLedgerId;
+    const filter = this._filter || null;
+    const A = this._actions;
 
-    if (!groups.length) {
-      root.innerHTML = `<div class="section-title">👥 群組與借貸清算</div>
-        <div class="card"><div class="notice">此帳本尚無群組。建立群組後即可記錄墊支與還款，並自動算出最少轉帳次數的結算方案。</div>
-        <button class="btn primary mt" id="btnNewGroup">＋ 建立群組</button></div>`;
-      this._bind(root, null);
+    // 1) 一般交易的借貸紀錄（借出款項 loan_out / 收回借出 loan_in）
+    const entries = S.ledgerTransactions(led)
+      .filter(t => t.categoryId === 'loan_out' || t.categoryId === 'loan_in')
+      .map(t => {
+        const act = t.loanAction || (t.categoryId === 'loan_in' ? 'collect' : 'lend');
+        return {
+          id: t.id, kind: 'txn', date: t.date,
+          who: (t.merchant || '').trim() || '（未指定對象）',
+          act: act, isIncome: t.categoryId === 'loan_in',
+          amountHKD: t.amountHKD, note: t.note || '',
+        };
+      });
+
+    // 2) 舊群組墊支／還款紀錄（保留舊資料，繼續顯示）
+    S.groupsOf(led).forEach(g => {
+      S.groupEntriesOf(g.id).forEach(e => {
+        const amt = Number(e.amountHKD || 0);
+        if (!amt) return;
+        entries.push({
+          id: e.id, kind: 'legacy', date: e.date,
+          who: (g.name || '').trim() || '（未指定對象）',
+          act: e.type === 'repayment' ? 'collect' : 'lend',
+          isIncome: e.type === 'repayment',
+          amountHKD: amt, note: e.desc || '',
+        });
+      });
+    });
+
+    // 依「人」分組（包含已建立但尚無紀錄的人物）
+    const byWho = new Map();
+    entries.forEach(r => {
+      let g = byWho.get(r.who);
+      if (!g) { g = { who: r.who, rows: [], lent: 0, back: 0 }; byWho.set(r.who, g); }
+      g.rows.push(r);
+      if (r.isIncome) g.back += r.amountHKD; else g.lent += r.amountHKD;
+    });
+    byWho.forEach(g => g.rows.sort((a, b) => String(b.date).localeCompare(String(a.date))));
+
+    const names = [];
+    const seen = new Set();
+    S.peopleOf(led).forEach(p => { if (!seen.has(p.name)) { seen.add(p.name); names.push(p.name); } });
+    byWho.forEach((_, n) => { if (!seen.has(n)) { seen.add(n); names.push(n); } });
+
+    const groups = names.map(name => {
+      const g = byWho.get(name) || { who: name, rows: [], lent: 0, back: 0 };
+      g.net = g.lent - g.back;
+      return g;
+    });
+    groups.sort((a, b) => (b.net - a.net) || a.who.localeCompare(b.who));
+
+    const lent = groups.reduce((s, g) => s + g.lent, 0);
+    const back = groups.reduce((s, g) => s + g.back, 0);
+    const net = lent - back;
+
+    const entryHtml = (r) => {
+      const def = A[r.act] || A.lend;
+      return `
+        <div class="swipe grp-swipe" data-id="${r.id}">
+          <div class="swipe-inner grp-entry ${r.isIncome ? 'repay' : 'advance'}" data-id="${r.id}">
+            <div class="grp-entry-main">
+              <div class="grp-entry-top">
+                <span class="chip">${def.icon} ${def.label}（${r.isIncome ? '收入' : '支出'}）</span>
+                <span class="grp-entry-desc">${esc(r.note || '')}${r.kind === 'legacy' ? ' <span class="badge">舊群組</span>' : ''}</span>
+                <span class="grp-entry-amt ${r.isIncome ? 'pos' : 'neg'}">${r.isIncome ? '+' : '−'}${fmt.hkd(r.amountHKD)}</span>
+              </div>
+              <div class="grp-entry-meta"><span>${esc(r.date)}</span></div>
+            </div>
+            <button class="grp-x" data-id="${r.id}" data-kind="${r.kind}" title="刪除" aria-label="刪除">🗑</button>
+          </div>
+          <button class="swipe-del grp-del" data-id="${r.id}" data-kind="${r.kind}" aria-label="刪除">刪除</button>
+        </div>`;
+    };
+
+    const personCard = (g) => `
+      <div class="card mb">
+        <div class="flex between" style="align-items:center">
+          <div class="flex" style="gap:8px;align-items:center"><span style="font-size:1.3rem">👤</span><b>${esc(g.who)}</b></div>
+          <div class="tiny">淨額 <b class="${g.net > 0 ? 'pos' : 'neg'}">${fmt.hkd(g.net)}</b> <span class="muted">${g.net > 0 ? '（對方欠我）' : g.net < 0 ? '（我欠對方）' : '（已清）'}</span></div>
+        </div>
+        <div class="muted tiny mt" style="margin-top:2px">支出 ${fmt.hkd(g.lent)} ・ 收入 ${fmt.hkd(g.back)}</div>
+        ${g.rows.length ? `<div class="grp-list mt">${g.rows.map(entryHtml).join('')}</div>` : '<div class="muted tiny mt">尚無紀錄</div>'}
+      </div>`;
+
+    const shown = filter ? groups.filter(g => g.who === filter) : groups;
+
+    root.innerHTML = `
+      <div class="section-title">💳 借錢清單</div>
+
+      <div class="card mb">
+        <div class="flex between" style="align-items:center">
+          <h3 style="margin:0">👥 人物總覽 <span class="sub">${groups.length} 人</span></h3>
+          <button class="btn sm" id="lnAddPerson">＋ 新增人物</button>
+        </div>
+        ${groups.length ? `<div class="flex wrap mt" style="gap:6px">${groups.map(g => `
+          <button class="btn sm ${filter === g.who ? 'primary' : 'ghost'}" data-who="${esc(g.who)}">${esc(g.who)} · ${fmt.hkd(g.net)}</button>`).join('')}</div>`
+          : '<div class="muted tiny mt">尚無人物，點「＋ 新增人物」建立對象。</div>'}
+        ${filter ? `<div class="muted tiny mt">正在只看「${esc(filter)}」；<a href="#" id="lnClearFilter">顯示全部</a></div>` : ''}
+      </div>
+
+      <div class="card mb">
+        <div class="grid cols-3">
+          <div><div class="muted tiny">累計支出（借出/還錢）</div><div class="neg" style="font-weight:800">${fmt.hkd(lent)}</div></div>
+          <div><div class="muted tiny">累計收入（收回/借入）</div><div class="pos" style="font-weight:800">${fmt.hkd(back)}</div></div>
+          <div><div class="muted tiny">淨額（正＝對方欠我）</div><div class="${net > 0 ? 'pos' : 'neg'}" style="font-weight:800">${fmt.hkd(net)}</div></div>
+        </div>
+        <div class="muted tiny mt mb">支出：借出 / 還錢　・　收入：收回 / 借入</div>
+        <div class="flex wrap" style="gap:6px">
+          <button class="btn primary sm" data-act="lend">🤝 借出（支出）</button>
+          <button class="btn primary sm" data-act="repay">💸 還錢（支出）</button>
+          <button class="btn green sm" data-act="borrow">📥 借入（收入）</button>
+          <button class="btn green sm" data-act="collect">💰 收回（收入）</button>
+        </div>
+      </div>
+
+      ${shown.length ? shown.map(personCard).join('') : '<div class="card"><div class="empty-state"><div>💳</div><div>尚無借貸紀錄</div><div class="muted tiny mt">點上方按鈕即可新增第一筆</div></div></div>'}
+      <div class="muted tiny mt mb">👆 手指向左滑動（或桌面按 🗑）可刪除紀錄。</div>`;
+
+    this._bind(root);
+  },
+
+  _bind(root) {
+    const S = App.store;
+    root.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => this._openForm(b.dataset.act, root)));
+
+    const add = root.querySelector('#lnAddPerson');
+    if (add) add.addEventListener('click', () => this._openAddPerson(root));
+    root.querySelectorAll('[data-who]').forEach(b => b.addEventListener('click', () => {
+      this._filter = (this._filter === b.dataset.who) ? null : b.dataset.who;
+      App.views.groups.render(root);
+    }));
+    const clr = root.querySelector('#lnClearFilter');
+    if (clr) clr.addEventListener('click', (e) => { e.preventDefault(); this._filter = null; App.views.groups.render(root); });
+
+    App.ui.bindSwipe(root);
+    root.querySelectorAll('.grp-del, .grp-x').forEach(b => b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = b.dataset.id;
+      const isLegacy = b.dataset.kind === 'legacy';
+      const ok = await App.ui.confirm({
+        title: '刪除紀錄', okText: '確定刪除', danger: true,
+        message: isLegacy
+          ? '刪除此筆舊群組借貸紀錄？此操作無法復原。'
+          : '刪除此筆借貸紀錄（會同步移除該筆交易）？此操作無法復原。',
+      });
+      if (!ok) return;
+      if (isLegacy) S.removeGroupEntry(id); else S.deleteTransaction(id);
+      App.views.groups.render(root);
+    }));
+  },
+
+  /** 新增人物（僅建立對象名單；金額留待記帳時輸入） */
+  _openAddPerson(root) {
+    App.ui.openModal('＋ 新增人物', `
+      <div class="muted tiny mb">建立後可在記帳時直接揀選此人，金額為 0。</div>
+      <div class="field"><label>名稱</label><input id="apName" placeholder="例：阿明 / 陳太" /></div>
+      <div class="flex between mt">
+        <button class="btn ghost" id="apCancel">取消</button>
+        <button class="btn primary" id="apSave">建立</button>
+      </div>`, (body) => {
+      body.querySelector('#apCancel').addEventListener('click', () => App.ui.closeModal());
+      const save = () => {
+        const name = body.querySelector('#apName').value.trim();
+        if (!name) return toast('請輸入名稱');
+        if (!App.store.addPerson(name)) return toast('此人物已存在');
+        toast('已新增人物');
+        App.ui.closeModal();
+        App.views.groups.render(root);
+      };
+      body.querySelector('#apSave').addEventListener('click', save);
+      body.querySelector('#apName').addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+    });
+  },
+
+  /** 在本頁直接新增借貸紀錄（不跳傳統手動表單） */
+  _openForm(action, root) {
+    const S = App.store, fmt = App.fmt;
+    const A = this._actions;
+    const led = S.get().activeLedgerId;
+    const accounts = S.accountsOf(led);
+    const today = fmt.date(new Date());
+    let act = A[action] ? action : 'lend';
+
+    if (!accounts.length) {
+      App.ui.openModal('新增借貸紀錄', `
+        <div class="notice mb">⚠️ 尚無帳戶，無法記錄借貸。請先到「🏦 帳戶與預算」新增至少一個帳戶。</div>
+        <div class="flex between mt">
+          <button class="btn ghost" id="lfCancel">取消</button>
+          <button class="btn primary" id="lfGo">前往帳戶</button>
+        </div>`, (body) => {
+        body.querySelector('#lfCancel').addEventListener('click', () => App.ui.closeModal());
+        body.querySelector('#lfGo').addEventListener('click', () => { App.ui.closeModal(); App.router.go('accounts'); });
+      });
       return;
     }
 
-    const entries = S.groupEntriesOf(g.id);
-    const { net, transfers } = App.settlement.fullSettle(entries);
-    const nameOf = (id) => (g.members.find(m => m.id === id) || { name: id }).name;
-    const me = S.myMemberOf(g);
-    const myNet = me ? (net[me.id] || 0) : 0;
+    const people = S.peopleOf(led).map(p => p.name);
+    const tabsHtml = ['lend', 'repay', 'borrow', 'collect'].map(k => {
+      const d = A[k];
+      return `<button type="button" class="btn sm ${k === act ? (d.isIncome ? 'green' : 'primary') : 'ghost'}" data-act="${k}">${d.icon} ${d.label}（${d.isIncome ? '收入' : '支出'}）</button>`;
+    }).join('');
 
-    root.innerHTML = `
-      <div class="section-title">👥 群組與借貸清算</div>
-      <div class="card mb">
-        <div class="flex between wrap">
-          <div class="flex">
-            <label style="margin:0">群組</label>
-            <select id="grpSel" style="width:auto">${groups.map(x => `<option value="${x.id}" ${x.id === g.id ? 'selected' : ''}>${esc(x.name)}（${x.members.length} 人）</option>`).join('')}</select>
-          </div>
-          <div class="flex wrap">
-            <button class="btn sm" id="btnNewGroup">＋ 群組</button>
-            <button class="btn sm primary" id="btnAddEntry">＋ 墊支</button>
-            <button class="btn sm green" id="btnAddRepay">💵 還款</button>
-          </div>
-        </div>
-        ${me ? `<div class="notice mt">你是本群組的「<b>${esc(me.name)}</b>」，目前淨額 <b class="${myNet >= 0 ? 'pos' : 'neg'}">${myNet >= 0 ? '+' : ''}${fmt.hkd(myNet)}</b>（${myNet >= 0 ? '別人尚欠你' : '你尚欠別人'} ${fmt.hkd(Math.abs(myNet))}）。</div>` : ''}
+    App.ui.openModal('新增借貸紀錄', `
+      <div class="field"><label>類型</label>
+        <div class="flex wrap" style="gap:6px" id="lfActs">${tabsHtml}</div>
+        <div class="muted tiny mt" id="lfActHint"></div>
       </div>
-
-      <div class="grid cols-2">
-        <div class="card">
-          <h3>💠 各成員淨額 <span class="sub">正=應收，負=應付（HKD）</span></h3>
-          ${g.members.map(m => {
-            const v = net[m.id] || 0;
-            const isMe = me && m.id === me.id;
-            return `<div class="acct"><div class="name">${esc(m.name)}${isMe ? ' <span class="badge">我</span>' : ''}</div>
-              <div class="${v > 0 ? 'pos' : (v < 0 ? 'neg' : '')}" style="font-weight:800">${v > 0 ? '+' : ''}${fmt.hkd(v)}</div></div>`;
-          }).join('')}
-        </div>
-
-        <div class="card">
-          <h3>🧮 最佳清算路徑 <span class="sub">最少轉帳次數</span></h3>
-          ${transfers.length ? transfers.map(t => `
-            <div class="acct"><div class="name">${esc(nameOf(t.from))} <span class="muted">→</span> ${esc(nameOf(t.to))}</div>
-              <div style="font-weight:800">${fmt.hkd(t.amount)}</div></div>`).join('')
-            : '<div class="notice">已全部結清，無需轉帳 ✅</div>'}
-          <div class="notice mt">只需 <b>${transfers.length}</b> 次轉帳即可完成全組結算（${g.members.length} 人 → 最多 ${Math.max(g.members.length - 1, 0)} 次）。</div>
-        </div>
+      <div class="row">
+        <div class="field"><label>對象（誰）</label><input id="lfWho" placeholder="例：阿明 / 陳太" list="lfWhoList" /></div>
+        <div class="field"><label>金額</label><input type="number" step="0.01" id="lfAmount" placeholder="0.00" /></div>
       </div>
+      <datalist id="lfWhoList">${people.map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist>
+      <div class="row">
+        <div class="field"><label>帳戶</label><select id="lfAccount">${accounts.map(a => `<option value="${a.id}">${esc(a.name)} (${a.currency})</option>`).join('')}</select></div>
+        <div class="field"><label>幣別</label><select id="lfCurrency">${['HKD', 'JPY', 'USD', 'CNY'].map(c => `<option>${c}</option>`).join('')}</select></div>
+        <div class="field"><label>日期</label><input id="lfDate" data-cal readonly value="${today}" /></div>
+      </div>
+      <div class="field"><label>備註（可選）</label><input id="lfNote" placeholder="例：幫阿明墊支飯錢" /></div>
+      <div class="flex between mt">
+        <button class="btn ghost" id="lfCancel">取消</button>
+        <button class="btn primary" id="lfSave">➕ 記錄</button>
+      </div>`, (body) => {
+      const acctSel = body.querySelector('#lfAccount');
+      const curSel = body.querySelector('#lfCurrency');
+      const whoInput = body.querySelector('#lfWho');
+      const hint = body.querySelector('#lfActHint');
+      const saveBtn = body.querySelector('#lfSave');
+      if (this._filter) whoInput.value = this._filter;
+      const syncCur = () => { const a = S.accountById(acctSel.value); if (a) curSel.value = a.currency; };
+      syncCur();
+      acctSel.addEventListener('change', syncCur);
 
-      <div class="card mt">
-        <h3>📋 墊支 / 還款明細 <span class="sub">${entries.length} 筆</span></h3>
-        <div class="tbl-wrap"><table>
-          <thead><tr><th>日期</th><th>類型</th><th>說明</th><th class="num">金額</th><th>分擔 / 對象</th><th></th></tr></thead>
-          <tbody>${entries.slice().sort((a, b) => b.date.localeCompare(a.date)).map(e => e.type === 'repayment' ? `
-            <tr><td>${e.date}</td><td><span class="chip">💵 還款</span></td><td>${esc(e.desc || '還款')}</td>
-              <td class="num">${fmt.hkd(e.amountHKD)}</td>
-              <td>${esc(nameOf(e.from))} <span class="muted">還給</span> ${esc(nameOf(e.to))}</td>
-              <td><button class="btn sm ghost red grp-del" data-id="${e.id}">刪</button></td></tr>`
-            : `
-            <tr><td>${e.date}</td><td><span class="chip">🧾 墊支</span></td><td>${esc(e.desc)}</td>
-              <td class="num">${fmt.hkd(e.amountHKD)}</td>
-              <td>${esc(nameOf(e.payer))} 先付 · ${Object.keys(e.shares || {}).map(m => `<span class="chip">${esc(nameOf(m))} ${fmt.hkd(e.shares[m])}</span>`).join(' ')}</td>
-              <td><button class="btn sm ghost red grp-del" data-id="${e.id}">刪</button></td></tr>`).join('')
-            || '<tr><td colspan="6" class="muted" style="text-align:center;padding:14px">尚無紀錄</td></tr>'}</tbody>
-        </table></div>
-      </div>`;
-
-    this._bind(root, g);
-  },
-
-  _bind(root, g) {
-    const S = App.store;
-    const sel = root.querySelector('#grpSel');
-    if (sel) sel.addEventListener('change', (e) => { App.views.groups._selected = e.target.value; App.views.groups.render(root); });
-
-    root.querySelector('#btnNewGroup').addEventListener('click', () => {
-      App.ui.openModal('建立群組', `
-        <div class="field"><label>群組名稱</label><input id="ngName" placeholder="例：朋友旅行團" /></div>
-        <div class="field"><label>成員（以「、」或逗號分隔，第一位視為「我」）</label><input id="ngMembers" value="我、阿明、小美" /></div>
-        <div class="muted tiny mb">第一位成員會標記為「我」，用於彙總你的應收／應付淨額。</div>
-        <button class="btn primary" id="ngSave">建立</button>`, (body) => {
-        body.querySelector('#ngSave').addEventListener('click', () => {
-          const names = body.querySelector('#ngMembers').value.split(/[、,，]/).map(s => s.trim()).filter(Boolean);
-          if (names.length < 2) return toast('至少 2 位成員');
-          S.addGroup({
-            name: body.querySelector('#ngName').value.trim() || '新群組',
-            members: names.map((n, i) => ({ id: i === 0 ? 'me' : ('m' + i), name: n, isMe: i === 0 })),
-          });
-          App.ui.closeModal(); toast('已建立群組');
+      const paintAct = () => {
+        const d = A[act];
+        hint.textContent = d.desc + '（記為' + (d.isIncome ? '收入' : '支出') + '）';
+        saveBtn.className = 'btn ' + (d.isIncome ? 'green' : 'primary');
+        body.querySelectorAll('#lfActs [data-act]').forEach(x => {
+          const k = x.dataset.act, dd = A[k];
+          x.className = 'btn sm ' + (k === act ? (dd.isIncome ? 'green' : 'primary') : 'ghost');
         });
-      });
-    });
+      };
+      body.querySelectorAll('#lfActs [data-act]').forEach(x => x.addEventListener('click', () => { act = x.dataset.act; paintAct(); }));
+      paintAct();
 
-    if (!g) return;
-
-    const memberOptions = () => g.members.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('');
-
-    // 刪除紀錄
-    root.querySelectorAll('.grp-del').forEach(b => b.addEventListener('click', () => {
-      if (confirm('刪除此紀錄？')) { S.removeGroupEntry(b.dataset.id); App.views.groups.render(root); }
-    }));
-
-    // 新增墊支
-    root.querySelector('#btnAddEntry').addEventListener('click', () => {
-      App.ui.openModal('新增墊支紀錄', `
-        <div class="row"><div class="field"><label>說明</label><input id="aeDesc" placeholder="例：晚餐" /></div>
-          <div class="field"><label>墊付人（先付錢的人）</label><select id="aePayer">${memberOptions()}</select></div></div>
-        <div class="field"><label>總金額 (HKD)</label><input type="number" step="0.01" id="aeAmt" /></div>
-        <div class="field"><label>參與分擔的成員（依人頭平分）</label>
-          ${g.members.map(m => `<label class="flex" style="margin:0 0 4px"><input type="checkbox" class="ae-part" value="${m.id}" checked style="width:auto" /> ${esc(m.name)}</label>`).join('')}</div>
-        <button class="btn primary" id="aeSave">新增（依人頭平分）</button>`, (body) => {
-        body.querySelector('#aeSave').addEventListener('click', () => {
-          const amt = parseFloat(body.querySelector('#aeAmt').value) || 0;
-          const parts = Array.prototype.slice.call(body.querySelectorAll('.ae-part:checked')).map(c => c.value);
-          if (!amt || parts.length < 1) return toast('請輸入金額並選擇成員');
-          const share = Math.round(amt / parts.length * 100) / 100;
-          const shares = {}; parts.forEach((p, i) => shares[p] = i === parts.length - 1 ? Math.round((amt - share * (parts.length - 1)) * 100) / 100 : share);
-          S.addGroupEntry({
-            groupId: g.id, type: 'advance', date: App.fmt.date(new Date()), desc: body.querySelector('#aeDesc').value.trim() || '墊支',
-            payer: body.querySelector('#aePayer').value, amountHKD: amt, shares,
-          });
-          App.ui.closeModal(); toast('已新增紀錄');
-          App.views.groups.render(root);
+      body.querySelector('#lfCancel').addEventListener('click', () => App.ui.closeModal());
+      saveBtn.addEventListener('click', () => {
+        const who = whoInput.value.trim();
+        const amount = parseFloat(body.querySelector('#lfAmount').value);
+        const accountId = acctSel.value;
+        const currency = curSel.value || (S.accountById(accountId) || {}).currency || 'HKD';
+        const d = A[act];
+        if (!who) return toast('請輸入對象（誰）');
+        if (!amount || amount <= 0) return toast('請輸入正確金額');
+        S.addTransaction({
+          accountId, categoryId: d.isIncome ? 'loan_in' : 'loan_out', amount, currency,
+          merchant: who, loanAction: act,
+          date: body.querySelector('#lfDate').value || today,
+          note: body.querySelector('#lfNote').value.trim(),
+          type: d.isIncome ? 'income' : 'expense',
+          source: '借錢清單',
         });
-      });
-    });
-
-    // 新增還款
-    root.querySelector('#btnAddRepay').addEventListener('click', () => {
-      const me = S.myMemberOf(g);
-      App.ui.openModal('新增還款紀錄', `
-        <div class="muted tiny mb">還款＝欠款人把錢還給墊付人，會同時減少雙方的應收／應付。</div>
-        <div class="row"><div class="field"><label>還款人（付錢方）</label><select id="rpFrom">${memberOptions()}</select></div>
-          <div class="field"><label>收款人（收錢方）</label><select id="rpTo">${memberOptions()}</select></div></div>
-        <div class="row"><div class="field"><label>金額 (HKD)</label><input type="number" step="0.01" id="rpAmt" /></div>
-          <div class="field"><label>日期</label><input id="rpDate" data-cal readonly value="${App.fmt.date(new Date())}" /></div></div>
-        <button class="btn green" id="rpSave">新增還款</button>`, (body) => {
-        if (me) {
-          body.querySelector('#rpFrom').value = me.id;
-          const others = g.members.find(m => m.id !== me.id);
-          if (others) body.querySelector('#rpTo').value = others.id;
-        }
-        body.querySelector('#rpSave').addEventListener('click', () => {
-          const amt = parseFloat(body.querySelector('#rpAmt').value) || 0;
-          const from = body.querySelector('#rpFrom').value, to = body.querySelector('#rpTo').value;
-          if (!amt) return toast('請輸入金額');
-          if (from === to) return toast('還款人與收款人不可相同');
-          S.addGroupEntry({
-            groupId: g.id, type: 'repayment', date: body.querySelector('#rpDate').value || App.fmt.date(new Date()),
-            desc: '還款', from, to, amountHKD: amt,
-          });
-          App.ui.closeModal(); toast('已新增還款紀錄');
-          App.views.groups.render(root);
-        });
+        toast('✅ 已記錄' + d.label + '（' + (d.isIncome ? '收入' : '支出') + '）');
+        App.ui.closeModal();
+        App.views.groups.render(root);
       });
     });
   },

@@ -4,7 +4,8 @@
 window.App = window.App || {};
 App.data = App.data || {};
 
-App.data.categories = [
+// 內建分類（唯讀基準，不會被自訂分類覆蓋）
+App.data.builtin = [
   // 支出
   { id: 'food',      name: '餐飲',       icon: '🍜', type: 'expense', color: '#f97316' },
   { id: 'groceries', name: '超市買餸',   icon: '🛒', type: 'expense', color: '#84cc16' },
@@ -32,9 +33,69 @@ App.data.categories = [
   { id: 'other_income', name: '其他收入', icon: '🪙', type: 'income', color: '#0d9488' },
 ];
 
+// 虛擬分類：由群組墊支／還款自動產生的現金流分類。
+// 只存在於 categoryMap（供顯示與統計），不會出現在任何分類選擇器中。
+// 簡化邏輯（不看方向）：還款（還錢）＝收入、墊支（借錢）＝支出。
+App.data.virtual = [
+  { id: 'grp_advance',   name: '群組墊支', icon: '👥', type: 'expense', color: '#f97316', virtual: true },
+  { id: 'grp_repay_in',  name: '收回借出款', icon: '💰', type: 'income',  color: '#22c55e', virtual: true },
+];
+
 App.data.categoryMap = {};
-App.data.categories.forEach(c => { App.data.categoryMap[c.id] = c; });
+App.data.categories = App.data.builtin.slice();
+
+/**
+ * 以「內建（扣除已刪除的預設）+ 自訂」重建分類清單。自訂項目可含 parentId 指向父分類（僅兩層）。
+ * customs: [{ id, name, icon, type, color, parentId }]
+ * removed: 已被刪除的內建分類 id 陣列（永久記憶於本機，不再出現在選擇器）
+ */
+App.data.rebuild = function (customs, removed) {
+  const gone = new Set(removed || []);
+  const list = App.data.builtin.filter(c => !gone.has(c.id)).concat((customs || []).map(c => ({
+    id: c.id,
+    name: c.name || '自訂分類',
+    icon: c.icon || '🏷️',
+    type: c.type === 'income' ? 'income' : 'expense',
+    color: c.color || '#38bdf8',
+    parentId: c.parentId || null,
+    custom: true,
+  })));
+  App.data.categories = list;
+  App.data.categoryMap = {};
+  list.forEach(c => { App.data.categoryMap[c.id] = c; });
+  // 虛擬分類只進 categoryMap（可被 getCategory / displayName 解析），不進 categories（選擇器）
+  (App.data.virtual || []).forEach(c => { App.data.categoryMap[c.id] = c; });
+};
+
+/** 依類型取得分類清單：父分類在前，其子分類緊隨其後（孤兒子分類排在最後）*/
+App.data.listFor = function (type) {
+  const all = App.data.categories.filter(c => c.type === type);
+  const out = [];
+  all.filter(c => !c.parentId).forEach(p => {
+    out.push(p);
+    all.filter(c => c.parentId === p.id).forEach(s => out.push(s));
+  });
+  all.filter(c => c.parentId && !App.data.categoryMap[c.parentId]).forEach(s => out.push(s));
+  return out;
+};
+
+/** 某分類的直屬子分類 */
+App.data.childrenOf = function (parentId) {
+  return App.data.categories.filter(c => c.parentId === parentId);
+};
 
 App.data.getCategory = function (id) {
   return App.data.categoryMap[id] || { id: id, name: '未分類', icon: '❓', type: 'expense', color: '#94a3b8' };
 };
+
+/** 顯示名稱：子分類以「父 › 子」呈現 */
+App.data.displayName = function (id) {
+  const c = App.data.getCategory(id);
+  if (c.parentId) {
+    const p = App.data.categoryMap[c.parentId];
+    if (p) return p.name + ' › ' + c.name;
+  }
+  return c.name;
+};
+
+App.data.rebuild([], []);

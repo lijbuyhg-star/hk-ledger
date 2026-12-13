@@ -8,11 +8,11 @@ App.config = {
   baseCurrency: 'HKD',
 
   // ── AI（NVIDIA NIM，OpenAI 相容）─────────────────────────────
-  // 正式用法：經 Supabase Edge Function 代理呼叫，金鑰留在雲端（見 supabase/functions/ai）。
-  // 前端「直連」會暴露金鑰且被瀏覽器 CORS 阻擋，僅適合本機／允許 CORS 的環境測試。
+  // 一律經 Supabase Edge Function 代理呼叫，金鑰只留在雲端（見 supabase/functions/ai）。
+  // 前端不再存放任何金鑰：apiKey 於此刻意留空；直連僅在本機（localhost）除錯時可用。
   ai: {
     provider: 'nvidia',
-    apiKey: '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',
+    apiKey: '',
     model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',   // 同時支援文字與圖片（VL）
     endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
     proxyFunction: 'ai',   // Supabase Edge Function 名稱

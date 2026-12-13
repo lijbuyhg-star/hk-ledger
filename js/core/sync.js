@@ -89,9 +89,12 @@ App.sync = (function () {
       return { id: e.id, groupId: e.group_id, date: e.date, desc: e.description || '', payer: e.payer_id, amountHKD: num(e.amount_hkd), shares };
     });
 
+    // 盡量沿用目前的活動帳本，避免每次同步／重載後被重設為第一個帳本
+    const curActive = App.store.get().activeLedgerId;
+    const activeLedgerId = (curActive && ledgers.some(l => l.id === curActive)) ? curActive : (ledgers.length ? ledgers[0].id : null);
     return {
       ledgers, accounts, transactions, staging, budgets, goals, groups, groupEntries,
-      activeLedgerId: ledgers.length ? ledgers[0].id : null,
+      activeLedgerId,
       displayCurrency: App.store.get().displayCurrency || 'HKD',
       _meta: { version: 3, createdAt: new Date().toISOString() },
     };

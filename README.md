@@ -80,7 +80,7 @@ const { data } = await supabase.functions.invoke('ai', {
 
 ### 方式 2：前端直連（僅限允許 CORS 的環境，會被瀏覽器擋，不建議）
 - 金鑰放在 [`js/config.js`](js/config.js) 的 `ai.apiKey`，或直接在 **⚙ 設定** 輸入（只存 localStorage）。
-- 失敗會自動退回本地規則引擎（`js/core/nlp.js`）。
+- 全部靠 AI 解析，無本地規則引擎後備；失敗時只回報錯誤代碼（AI_00X），不產生任何記錄。
 - 相關程式：[`js/core/ai.js`](js/core/ai.js)（`parseTransaction` / `parseReceiptImage` / `forecast` / `test`）。
 - **⚙ 設定 → 🔌 測試連線** 可即時驗證。
 
@@ -116,8 +116,7 @@ const { data } = await supabase.functions.invoke('ai', {
 │  │  ├─ fmt.js              # 格式化
 │  │  ├─ currency.js         # 多幣種匯率與折算
 │  │  ├─ store.js            # 中央狀態 + localStorage
-│  │  ├─ nlp.js              # 前端規則引擎（離線解析）
-│  │  ├─ ai.js              # NVIDIA NIM API 串接
+│  │  ├─ ai.js              # NVIDIA NIM API 串接（唯一解析引擎）
 │  │  ├─ settlement.js       # 最佳清算路徑
 │  │  └─ supabase.js         # Supabase 同步（可選）
 │  ├─ views/                 # 每個功能一個檔，方便分階段擴充

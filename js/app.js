@@ -15,6 +15,8 @@ App.ui = (function () {
     toastEl._t = setTimeout(() => toastEl.classList.remove('show'), 2400);
   }
 
+  let pendingConfirm = null;
+
   function openModal(title, html, onMount) {
     document.getElementById('modalTitle').textContent = title;
     const body = document.getElementById('modalBody');
@@ -24,8 +26,32 @@ App.ui = (function () {
     if (onMount) onMount(body);
   }
   function closeModal() {
+    // 若關閉時仍有未決的確認對話框，視為「取消」
+    if (pendingConfirm) { const p = pendingConfirm; pendingConfirm = null; p(false); }
     document.getElementById('overlay').classList.remove('show');
     document.getElementById('modal').classList.remove('show');
+  }
+
+  /* ── 確認對話框（取代原生 confirm；在 iframe / PWA 亦可靠運作）──
+   * 用法：const ok = await App.ui.confirm({ title, message, okText, cancelText, danger });
+   * 亦可直接傳字串：await App.ui.confirm('確定刪除？') */
+  function confirmDialog(opts) {
+    const o = typeof opts === 'string' ? { message: opts } : (opts || {});
+    const okText = o.okText || '確定';
+    const cancelText = o.cancelText || '取消';
+    return new Promise((resolve) => {
+      pendingConfirm = resolve;
+      openModal(o.title || '請確認操作', `
+        <div class="confirm-msg">${esc(o.message || '').replace(/\n/g, '<br>')}</div>
+        <div class="confirm-actions">
+          <button class="btn ghost" id="cfCancel">${esc(cancelText)}</button>
+          <button class="btn ${o.danger ? 'red' : 'primary'}" id="cfOk">${esc(okText)}</button>
+        </div>`, (body) => {
+        const settle = (v) => { const p = pendingConfirm; pendingConfirm = null; if (p) p(v); closeModal(); };
+        body.querySelector('#cfOk').addEventListener('click', () => settle(true));
+        body.querySelector('#cfCancel').addEventListener('click', () => settle(false));
+      });
+    });
   }
 
   /* ── 日曆選擇器（點擊任何 [data-cal] 欄位即彈出日曆）──────── */
@@ -110,7 +136,80 @@ App.ui = (function () {
     }, true);
   }
 
-  return { toast, openModal, closeModal, openCalendar, closeCalendar, bindCalendar };
+  /* ── 左滑顯示刪除（手指按住向左滑，露出刪除鈕）────────────
+   * 使用方式：容器 <div class="swipe">，內含 <div class="swipe-inner">
+   * 與一顆 <button class="swipe-del">；呼叫 App.ui.bindSwipe(root) 即可。 */
+  const SWIPE_OPEN = 92;   // 露出的刪除鈕寬度（px）
+  function bindSwipe(root) {
+    (root || document).querySelectorAll('.swipe').forEach(el => {
+      if (el._swipeBound) return;
+      el._swipeBound = true;
+      const inner = el.querySelector('.swipe-inner');
+      if (!inner) return;
+      let sx = 0, sy = 0, dx = 0, active = false, dir = null;
+      const setOpen = (on) => el.classList.toggle('swiped', on);
+      const closeOthers = () => (root || document).querySelectorAll('.swipe.swiped').forEach(o => { if (o !== el) o.classList.remove('swiped'); });
+
+      const begin = (x, y) => { sx = x; sy = y; dx = 0; active = true; dir = null; inner.style.transition = 'none'; };
+      const move = (x, y, e) => {
+        if (!active) return;
+        const mx = x - sx, my = y - sy;
+        if (dir === null) {
+          if (Math.abs(mx) < 6 && Math.abs(my) < 6) return;
+          dir = Math.abs(mx) > Math.abs(my) ? 'h' : 'v';
+        }
+        if (dir === 'v') { active = false; inner.style.transition = ''; inner.style.transform = ''; return; }
+        if (e && e.cancelable) e.preventDefault();
+        dx = (el.classList.contains('swiped') ? -SWIPE_OPEN : 0) + mx;
+        if (dx > 0) dx = 0;
+        if (dx < -SWIPE_OPEN - 28) dx = -SWIPE_OPEN - 28;
+        inner.style.transform = 'translateX(' + dx + 'px)';
+      };
+      const end = () => {
+        if (!active) return;
+        active = false;
+        inner.style.transition = '';
+        inner.style.transform = '';
+        if (dx < -SWIPE_OPEN / 2) { closeOthers(); setOpen(true); }
+        else setOpen(false);
+      };
+
+      // 觸控拖曳（手機 / 平板）
+      el.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) return;
+        const t = e.touches[0];
+        begin(t.clientX, t.clientY);
+      }, { passive: true });
+      el.addEventListener('touchmove', (e) => {
+        const t = e.touches[0];
+        move(t.clientX, t.clientY, e);
+      }, { passive: false });
+      el.addEventListener('touchend', end);
+      el.addEventListener('touchcancel', end);
+
+      // 滑鼠拖曳（桌面）：按住向左拖曳同樣可露出刪除鈕
+      const onMouseMove = (e) => move(e.clientX, e.clientY, e);
+      const onMouseUp = () => {
+        document.removeEventListener('mousemove', onMouseMove);
+        document.removeEventListener('mouseup', onMouseUp);
+        end();
+      };
+      el.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest && e.target.closest('button, a, label, input, select, textarea')) return;  // 讓按鈕 / 輸入框維持原行為
+        begin(e.clientX, e.clientY);
+        e.preventDefault();   // 避免拖曳時選取文字；click 事件仍會正常觸發
+        document.addEventListener('mousemove', onMouseMove);
+        document.addEventListener('mouseup', onMouseUp);
+      });
+    });
+  }
+  /** 收起所有已展開的左滑列（點擊空白處 / 換頁時呼叫）*/
+  function closeSwipe(scope) {
+    (scope || document).querySelectorAll('.swipe.swiped').forEach(el => el.classList.remove('swiped'));
+  }
+
+  return { toast, openModal, closeModal, confirm: confirmDialog, openCalendar, closeCalendar, bindCalendar, bindSwipe, closeSwipe };
 })();
 window.toast = App.ui.toast;
 
@@ -121,8 +220,9 @@ App.router = (function () {
     { id: 'staging',   icon: '⏳', label: '待驗證區' },
     { id: 'input',     icon: '✍️', label: '記帳輸入' },
     { id: 'accounts',  icon: '🏦', label: '帳戶與預算' },
-    { id: 'groups',    icon: '👥', label: '群組清算' },
+    { id: 'groups',    icon: '💳', label: '借錢清單' },
     { id: 'reports',   icon: '📈', label: '統計分析' },
+    { id: 'chat',      icon: '🤖', label: 'AI 助手' },
   ];
   let current = 'dashboard';
 
@@ -130,6 +230,29 @@ App.router = (function () {
     const nav = document.getElementById('mainNav');
     nav.innerHTML = items.map(it => `<button data-id="${it.id}"><span class="ico">${it.icon}</span><span class="lbl">${it.label}</span><span class="badge-count" data-badge="${it.id}" style="display:none"></span></button>`).join('');
     nav.querySelectorAll('button').forEach(b => b.addEventListener('click', () => go(b.dataset.id)));
+    bindNavDrag(nav);
+  }
+
+  /* 導航列可用滑鼠按住左右拖曳捲動（觸控裝置則由瀏覽器原生滑動處理）*/
+  function bindNavDrag(nav) {
+    if (!nav || nav._dragBound) return;
+    nav._dragBound = true;
+    let down = false, startX = 0, startLeft = 0, moved = false;
+    nav.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      down = true; moved = false; startX = e.clientX; startLeft = nav.scrollLeft;
+    });
+    document.addEventListener('mousemove', (e) => {
+      if (!down) return;
+      const dx = e.clientX - startX;
+      if (!moved && Math.abs(dx) > 6) moved = true;
+      if (moved) { nav.scrollLeft = startLeft - dx; e.preventDefault(); }
+    });
+    document.addEventListener('mouseup', () => { down = false; });
+    // 拖曳後避免誤觸分頁切換
+    nav.addEventListener('click', (e) => {
+      if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; }
+    }, true);
   }
 
   function updateNav() {
@@ -144,6 +267,8 @@ App.router = (function () {
   function go(id) {
     if (!App.views[id]) return;
     current = id;
+    App.ui.closeSwipe();
+    document.body.classList.remove('has-pickbar');   // 離開頁面時還原 FAB
     render();
     const view = document.getElementById('view');
     if (view) { view.classList.remove('view-enter'); void view.offsetWidth; view.classList.add('view-enter'); }
@@ -165,12 +290,7 @@ App.topbar = (function () {
   function renderLedgerSelect() {
     const sel = document.getElementById('ledgerSelect');
     const cur = App.store.get().activeLedgerId;
-    sel.innerHTML = App.store.get().ledgers.map(l => `<option value="${l.id}" ${l.id === cur ? 'selected' : ''}>${l.icon} ${l.name}</option>`).join('');
-  }
-  function renderCurrencySelect() {
-    const sel = document.getElementById('curSelect');
-    const cur = App.store.get().displayCurrency;
-    sel.innerHTML = App.currency.list().map(c => `<option value="${c}" ${c === cur ? 'selected' : ''}>${c}</option>`).join('');
+    sel.innerHTML = App.store.get().ledgers.map(l => `<option value="${l.id}" ${l.id === cur ? 'selected' : ''}>${esc(l.icon)} ${esc(l.name)}</option>`).join('');
   }
   function renderKPIs() {
     const fmt = App.fmt, S = App.store;
@@ -180,14 +300,14 @@ App.topbar = (function () {
       <div class="kpi"><div class="lbl">本月總收入</div><div class="val green">${fmt.hkd(t.income)}</div></div>
       <div class="kpi"><div class="lbl">本月總支出</div><div class="val red">${fmt.hkd(t.expense)}</div></div>
       <div class="kpi"><div class="lbl">淨結餘</div><div class="val ${t.net >= 0 ? 'green' : 'red'}">${fmt.hkd(t.net)}</div></div>`;
-    const disp = S.get().displayCurrency;
+    // 總淨資產固定以 HKD 顯示
     const netHKD = S.netAssetsHKD();
-    const shown = App.currency.convertFromHKD(netHKD, disp);
-    document.getElementById('kpiNetAssets').textContent = App.fmt.money(shown, disp);
-    document.getElementById('kpiNetAssets').title = 'HKD ' + fmt.hkd(netHKD);
+    const el = document.getElementById('kpiNetAssets');
+    el.textContent = fmt.hkd(netHKD);
+    el.title = '全資產折算港幣總淨資產';
   }
-  function renderAll() { renderLedgerSelect(); renderCurrencySelect(); renderKPIs(); }
-  return { renderLedgerSelect, renderCurrencySelect, renderKPIs, renderAll };
+  function renderAll() { renderLedgerSelect(); renderKPIs(); }
+  return { renderLedgerSelect, renderKPIs, renderAll };
 })();
 
 /* ── 登入 / 註冊門禁 ─────────────────────────────────────── */
@@ -297,13 +417,10 @@ App.auth = (function () {
     if (!required()) { hide(); return; }
     if (!ready) { ready = true; render(); }
     App.sync.onChange((st) => {
-      updateUserBox(st);
       if (st.signedIn) hide();
       else { show(); resetCard(); }   // 每次重新顯示門禁都重建卡片，避免殘留「處理中 / 登入成功…」狀態
     });
-    const st = App.sync.status();
-    updateUserBox(st);
-    if (st.signedIn) hide(); else show();
+    if (App.sync.status().signedIn) hide(); else show();
   }
 
   return { start, render, required };
@@ -339,12 +456,163 @@ function openFxModal() {
   };
   App.ui.openModal('💱 即時匯率', fxModalHtml(), mount);
 }
+// 供總覽等處呼叫（頂欄已移除即時匯率按鈕）
+App.openFxModal = openFxModal;
+
+/* ── 分類管理（內建預設與自訂並存，最多兩層）──────────────── */
+function openCategoryManager() {
+  const S = App.store;
+  const row = (c) => {
+    const label = App.data.displayName(c.id);
+    return `<div class="acct"><div class="name">${esc(c.icon)} ${esc(label)}${c.custom ? '' : ' <span class="badge">預設</span>'}</div>
+      <div class="flex" style="gap:6px">
+        ${c.custom ? `<button class="btn sm" data-ce="${c.id}">編輯</button>` : ''}
+        <button class="btn sm ghost red" data-cd="${c.id}">刪除</button>
+      </div></div>`;
+  };
+  const section = (title, list) => `<div class="section-title" style="font-size:.95rem">${title}（${list.length}）</div>
+    ${list.length ? list.map(row).join('') : '<div class="muted tiny mb">（無）</div>'}`;
+  const removed = S.removedCategories();
+  const restoreRow = (id) => {
+    const c = App.data.builtin.find(x => x.id === id);
+    if (!c) return '';
+    return `<button class="btn sm" data-cr="${id}">↩︎ 還原 ${esc(c.icon)} ${esc(c.name)}</button>`;
+  };
+  App.ui.openModal('🏷️ 管理分類', `
+    <div class="muted tiny mb">預設與自訂分類並存；子分類歸在父分類之下（最多兩層）。刪除分類後，已使用該分類的舊交易會顯示為「未分類」。</div>
+    ${section('支出分類', App.data.listFor('expense'))}
+    ${section('收入分類', App.data.listFor('income'))}
+    <hr style="border-color:var(--line);margin:14px 0" />
+    <button class="btn primary" id="cmAdd">＋ 新增自訂分類</button>
+    ${removed.length ? `<div class="section-title" style="font-size:.95rem;margin-top:14px">已刪除的預設分類（可還原）</div>
+      <div class="flex wrap" style="gap:6px">${removed.map(restoreRow).join('')}</div>` : ''}`, (body) => {
+    body.querySelector('#cmAdd').addEventListener('click', () => openCategoryEditor(null));
+    body.querySelectorAll('[data-ce]').forEach(b => b.addEventListener('click', () => openCategoryEditor(b.dataset.ce)));
+    body.querySelectorAll('[data-cr]').forEach(b => b.addEventListener('click', () => {
+      S.restoreBuiltinCategory(b.dataset.cr);
+      toast('已還原分類');
+      openCategoryManager();
+    }));
+    body.querySelectorAll('[data-cd]').forEach(b => b.addEventListener('click', async () => {
+      const id = b.dataset.cd;
+      const it = App.data.categoryMap[id];
+      const isCustom = !!(it && it.custom);
+      const kids = App.data.childrenOf(id).length;
+      const ok = await App.ui.confirm({
+        title: '刪除分類',
+        message: `確定刪除「${it ? it.name : ''}」？${kids ? '其 ' + kids + ' 個子分類也會一併刪除。' : ''}${isCustom ? '' : '（此為預設分類，日後可於此還原。）'}`,
+        okText: '刪除', danger: true,
+      });
+      if (!ok) return;
+      if (isCustom) S.deleteCustomCategory(id); else S.removeBuiltinCategory(id);
+      toast('已刪除分類');
+      openCategoryManager();
+    }));
+  });
+}
+
+function openCategoryEditor(id) {
+  const S = App.store, D = App.data;
+  const cats = S.customCategories();
+  const cur = id ? cats.find(c => c.id === id) : null;
+  const isEdit = !!cur;
+  let type = cur ? cur.type : 'expense';
+
+  const parentOptions = (t) => {
+    // 上層分類只能是「沒有父分類」的項目（維持兩層），且排除自己
+    const list = D.listFor(t).filter(c => !c.parentId && (!cur || c.id !== cur.id));
+    return `<option value="">（無，建立為上層分類）</option>` +
+      list.map(c => `<option value="${c.id}" ${cur && cur.parentId === c.id ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('');
+  };
+
+  App.ui.openModal(isEdit ? '編輯自訂分類' : '新增自訂分類', `
+    <div class="row">
+      <div class="field"><label>名稱</label><input id="ceName" value="${cur ? esc(cur.name) : ''}" placeholder="例：咖啡" /></div>
+      <div class="field" style="max-width:110px"><label>圖示</label><input id="ceIcon" value="${cur ? esc(cur.icon) : '🏷️'}" maxlength="2" /></div>
+    </div>
+    <div class="row">
+      <div class="field"><label>類型</label><select id="ceType">
+        <option value="expense" ${type === 'expense' ? 'selected' : ''}>支出</option>
+        <option value="income" ${type === 'income' ? 'selected' : ''}>收入</option>
+      </select></div>
+      <div class="field"><label>上層分類（可建立子分類）</label><select id="ceParent">${parentOptions(type)}</select></div>
+    </div>
+    <div class="field"><label>顏色</label><input id="ceColor" type="color" value="${cur ? esc(cur.color) : '#38bdf8'}" style="height:38px" /></div>
+    <div class="flex between mt">
+      <button class="btn ghost" id="ceCancel">返回</button>
+      <button class="btn primary" id="ceSave">${isEdit ? '儲存' : '建立'}</button>
+    </div>`, (body) => {
+    body.querySelector('#ceType').addEventListener('change', (e) => {
+      type = e.target.value;
+      body.querySelector('#ceParent').innerHTML = parentOptions(type);
+    });
+    body.querySelector('#ceCancel').addEventListener('click', () => openCategoryManager());
+    body.querySelector('#ceSave').addEventListener('click', () => {
+      const name = body.querySelector('#ceName').value.trim();
+      if (!name) return toast('請輸入分類名稱');
+      const def = {
+        name: name,
+        icon: body.querySelector('#ceIcon').value.trim() || '🏷️',
+        type: body.querySelector('#ceType').value,
+        parentId: body.querySelector('#ceParent').value || null,
+        color: body.querySelector('#ceColor').value || '#38bdf8',
+      };
+      if (isEdit) { S.updateCustomCategory(cur.id, def); toast('已更新分類'); }
+      else { S.addCustomCategory(def); toast('已新增分類'); }
+      openCategoryManager();
+    });
+  });
+}
+App.ui.openCategoryManager = openCategoryManager;
+
+/* ── 分享結算連結（base64url 編碼，唯讀檢視）──────────────── */
+App.share = {
+  encode(obj) {
+    const bytes = new TextEncoder().encode(JSON.stringify(obj));
+    let bin = ''; bytes.forEach(b => { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
+  decode(str) {
+    let s = String(str).replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    const bin = atob(s);
+    const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  },
+};
+
+/** 顯示他人分享的唯讀結算清單 */
+function showSharedSettlement(d) {
+  const fmt = App.fmt;
+  const nameOf = (id) => { const m = (d.m || []).find(x => x.id === id); return m ? m.name : id; };
+  App.ui.openModal('🔗 分享的結算清單', `
+    <div class="notice mb">此為他人分享的<b>唯讀</b>結算清單，金額以分享當時為準${d.d ? '（建立於 ' + esc(d.d) + '）' : ''}。不會匯入或改動你的帳本資料。</div>
+    <div class="section-title" style="font-size:1rem">👥 ${esc(d.n || '群組')}：各成員淨額 <span class="sub">正=應收，負=應付</span></div>
+    ${(d.m || []).map(m => {
+      const v = (d.net || {})[m.id] || 0;
+      return `<div class="acct"><div class="name">${esc(m.name)}</div>
+        <span class="${v > 0 ? 'pos' : (v < 0 ? 'neg' : '')}" style="font-weight:800">${v > 0 ? '+' : ''}${fmt.hkd(v)}</span></div>`;
+    }).join('')}
+    <div class="section-title" style="font-size:1rem mt">🧮 最佳清算路徑 <span class="sub">最少轉帳次數</span></div>
+    ${(d.t || []).length ? (d.t || []).map(t => `<div class="acct"><div class="name">${esc(nameOf(t.from))} <span class="muted">→</span> ${esc(nameOf(t.to))}</div>
+        <b>${fmt.hkd(t.amount)}</b></div>`).join('') : '<div class="notice">無需轉帳（已平帳）。</div>'}`, null);
+}
+
+/** 若網址帶 ?settle=… 則顯示唯讀結算清單；回傳是否為分享檢視 */
+function handleShareParam() {
+  let p = null;
+  try { p = new URLSearchParams(location.search).get('settle'); } catch (e) {}
+  if (!p) return false;
+  let data;
+  try { data = App.share.decode(p); }
+  catch (e) { toast('⚠️ 分享連結格式錯誤，無法顯示'); return false; }
+  showSharedSettlement(data);
+  return true;
+}
 
 /* ── 事件綁定與啟動 ──────────────────────────────────────── */
 function bindTopbar() {
   document.getElementById('ledgerSelect').addEventListener('change', (e) => App.store.setActiveLedger(e.target.value));
-  document.getElementById('curSelect').addEventListener('change', (e) => App.store.setDisplayCurrency(e.target.value));
-  document.getElementById('btnFxRefresh').addEventListener('click', () => openFxModal());
   document.getElementById('btnNewLedger').addEventListener('click', () => {
     App.ui.openModal('新增帳本', `
       <div class="row"><div class="field"><label>名稱</label><input id="nlName" placeholder="例：歐洲之旅" /></div>
@@ -360,17 +628,17 @@ function bindTopbar() {
     });
   });
   document.getElementById('btnSettings').addEventListener('click', openSettings);
+  const btnFx = document.getElementById('btnFx');
+  if (btnFx) btnFx.addEventListener('click', openFxModal);
   document.getElementById('modalClose').addEventListener('click', App.ui.closeModal);
   document.getElementById('overlay').addEventListener('click', App.ui.closeModal);
 
   const theme = document.getElementById('btnTheme');
   if (theme) theme.addEventListener('click', toggleTheme);
 
-  const logout = document.getElementById('btnLogout');
-  if (logout) logout.addEventListener('click', async () => {
-    if (!confirm('確定要登出？登出後本機暫存會清除，重新登入同一帳號即可從雲端還原你的資料。')) return;
-    await App.sync.signOut();
-    toast('已登出');
+  // 點擊左滑列以外的任何位置 → 收起已展開的刪除鈕
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.swipe.swiped')) App.ui.closeSwipe();
   });
 
   const fab = document.getElementById('fabManual');
@@ -396,26 +664,15 @@ function toggleTheme() {
   App.router.render();
 }
 
-/* ── 頂欄使用者資訊 / 登出按鈕顯示 ──────────────────────── */
-function updateUserBox(st) {
-  const box = document.getElementById('userBox');
-  if (!box) return;
-  st = st || App.sync.status();
-  if (st.signedIn) {
-    box.classList.remove('hidden');
-    const nm = document.getElementById('userName');
-    if (nm) nm.textContent = '👤 ' + (st.name || '已登入');
-  } else {
-    box.classList.add('hidden');
-  }
-}
+/* ── 頂欄使用者資訊（已移入設定選單中顯示）────────────────── */
 
 function openSettings() {
   const g = App.config.ai, s = App.config.supabase;
   const keyNow = App.ai.getOverride() || g.apiKey;
   const sy = App.sync.status();
   const cloud = sy.signedIn ? `
-    <div class="notice mb">✅ ${esc(sy.text)}</div>
+    <div class="notice mb">👤 目前登入：<b>${esc(sy.name || sy.email || '已登入')}</b>
+      <div class="tiny mt">${esc(sy.text)}</div></div>
     <div class="flex wrap mb">
       <button class="btn" id="sbPull">⬇ 立即從雲端重新載入</button>
       <button class="btn red ghost" id="sbOut">登出</button>
@@ -431,9 +688,9 @@ function openSettings() {
     </div>`;
   App.ui.openModal('設定', `
     <div class="field"><label>NVIDIA API Key（僅存於本機 localStorage；留空則用 config.js 預設）</label>
-      <input id="setKey" value="${keyNow}" /></div>
+      <input id="setKey" value="${esc(keyNow)}" /></div>
     <div class="row">
-      <div class="field"><label>模型</label><input id="setModel" value="${g.model}" /></div>
+      <div class="field"><label>模型</label><input id="setModel" value="${esc(g.model)}" /></div>
       <div class="field"><label>&nbsp;</label><button class="btn" id="setTest">🔌 測試連線</button></div>
     </div>
     <div id="setTestOut" class="notice" style="display:none"></div>
@@ -442,10 +699,24 @@ function openSettings() {
     ${cloud}
     <details><summary class="muted tiny">進階：Supabase 連線設定</summary>
       <div class="row mt">
-        <div class="field"><label>Supabase URL</label><input id="setSbUrl" value="${s.url}" placeholder="https://xxxx.supabase.co" /></div>
-        <div class="field"><label>Publishable / anon key（公開金鑰，可放前端）</label><input id="setSbKey" value="${s.anonKey}" /></div>
+        <div class="field"><label>Supabase URL</label><input id="setSbUrl" value="${esc(s.url)}" placeholder="https://xxxx.supabase.co" /></div>
+        <div class="field"><label>Publishable / anon key（公開金鑰，可放前端）</label><input id="setSbKey" value="${esc(s.anonKey)}" /></div>
       </div>
     </details>
+    <hr style="border-color:var(--line);margin:16px 0" />
+    <div class="section-title" style="font-size:1rem">🏷️ 自訂分類</div>
+    <div class="flex wrap mb">
+      <button class="btn" id="setCats">管理自訂分類（含子分類）</button>
+    </div>
+    <div class="muted tiny mb">新增你自己的支出／收入分類，並可建立兩層的子分類。</div>
+    <hr style="border-color:var(--line);margin:16px 0" />
+    <div class="section-title" style="font-size:1rem">💾 資料備份與還原</div>
+    <div class="flex wrap mb">
+      <button class="btn" id="setExport">⬇ 匯出備份 (JSON)</button>
+      <button class="btn" id="setImport">⬆ 匯入備份</button>
+      <input type="file" id="setImportFile" accept="application/json,.json" class="hidden" />
+    </div>
+    <div class="muted tiny mb">備份包含所有帳本、帳戶、交易、預算、目標、群組與垃圾桶內容。匯入會「覆蓋」目前本機資料。</div>
     <div class="flex between mt">
       <button class="btn red ghost" id="setReset">清空本機資料</button>
       <button class="btn primary" id="setSave">儲存設定</button>
@@ -458,6 +729,8 @@ function openSettings() {
       const r = await App.ai.test();
       out.textContent = r.ok ? ('✅ 連線成功：' + r.message) : ('❌ 失敗：' + r.message);
     });
+
+    body.querySelector('#setCats').addEventListener('click', openCategoryManager);
 
     const doAuth = async (fn, label) => {
       const name = body.querySelector('#sbName').value.trim();
@@ -493,6 +766,55 @@ function openSettings() {
       toast('重新載入雲端資料…'); await App.sync.reload(); App.ui.closeModal(); toast('✅ 已載入');
     });
 
+    // ── 資料備份：匯出 JSON 檔 ─────────────────────────────
+    body.querySelector('#setExport').addEventListener('click', () => {
+      try {
+        const data = JSON.stringify(App.store.get(), null, 2);
+        const stamp = App.fmt.date(new Date()).replace(/\//g, '-');
+        const blob = new Blob([data], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'hkledger-backup-' + stamp + '.json';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast('✅ 已匯出備份');
+      } catch (e) { toast('❌ 匯出失敗：' + (e.message || e)); }
+    });
+    // ── 資料還原：讀取 JSON → 覆蓋本機資料 ──────────────────
+    const impFile = body.querySelector('#setImportFile');
+    body.querySelector('#setImport').addEventListener('click', () => impFile.click());
+    impFile.addEventListener('change', () => {
+      const f = impFile.files && impFile.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        let parsed;
+        try { parsed = JSON.parse(reader.result); }
+        catch (e) { toast('❌ 檔案格式錯誤，非有效 JSON'); return; }
+        if (!parsed || !Array.isArray(parsed.ledgers) || !parsed.ledgers.length) {
+          toast('❌ 備份內容不完整（缺少帳本）'); return;
+        }
+        // 結構正規化：缺少或型別錯誤的集合補成空值，避免還原後呼叫端拋錯
+        ['accounts', 'transactions', 'staging', 'goals', 'groups', 'groupEntries',
+          '_trash', '_customCats', '_removedCats', '_people'].forEach(k => {
+          if (!Array.isArray(parsed[k])) parsed[k] = [];
+        });
+        if (!parsed.budgets || typeof parsed.budgets !== 'object') parsed.budgets = {};
+        const ok = await App.ui.confirm({
+          title: '匯入備份',
+          message: '將以備份檔覆蓋目前本機所有資料（帳本、帳戶、交易、預算、目標、群組）。\n此動作無法復原，確定要繼續？',
+          okText: '確定匯入', danger: true,
+        });
+        if (!ok) { impFile.value = ''; return; }
+        App.store.replaceState(parsed);
+        if (App.sync && App.sync.pushNow) { try { App.sync.pushNow(); } catch (e) {} }
+        App.topbar.renderAll(); App.router.render(); App.ui.closeModal();
+        toast('✅ 備份已還原');
+      };
+      reader.onerror = () => toast('❌ 讀取檔案失敗');
+      reader.readAsText(f);
+    });
+
     body.querySelector('#setSave').addEventListener('click', () => {
       App.ai.setKey(body.querySelector('#setKey').value.trim());
       App.config.ai.model = body.querySelector('#setModel').value.trim() || g.model;
@@ -504,8 +826,13 @@ function openSettings() {
       App.ui.closeModal(); toast('設定已儲存');
       if (changed) { App.supabase.reset(); App.sync.boot(); }
     });
-    body.querySelector('#setReset').addEventListener('click', () => {
-      if (!confirm('確定要清空本機資料？帳本、帳戶、交易、預算、目標、群組將全部刪除且無法復原（雲端資料不受影響）。')) return;
+    body.querySelector('#setReset').addEventListener('click', async () => {
+      const ok = await App.ui.confirm({
+        title: '清空本機資料',
+        message: '確定要清空本機資料？\n帳本、帳戶、交易、預算、目標、群組將全部刪除且無法復原（雲端資料不受影響）。',
+        okText: '確定清空', danger: true,
+      });
+      if (!ok) return;
       App.store.resetToEmpty(); App.ui.closeModal();
       App.topbar.renderAll(); App.router.render(); toast('已清空本機資料');
     });
@@ -537,9 +864,12 @@ function boot() {
   App.topbar.renderAll();
   App.router.go('dashboard');
 
-  // 登入門禁（未設定 Supabase 時自動略過，直接進入本機模式）
+  // 登入門禁（未設定 Supabase 時自動略過，直接進入本機模式）。
+  // 一律先過門禁：分享連結不再解除登入，避免未登入就取得寫入權限。
   App.auth.start();
-  updateUserBox();
+
+  // 分享結算連結：網址帶 ?settle=… 時，於門禁之上疊一層唯讀清單（純前端解碼，不讀雲端、不寫入）
+  handleShareParam();
 
   // 開機即抓取一次即時匯率（失敗則沿用預設表，不影響其他功能）
   App.currency.fetchLive().then(r => { if (r.ok) App.topbar.renderKPIs(); });
@@ -550,7 +880,6 @@ function boot() {
   }
 
   registerSW();
-  setupInstallHint();
 
   console.log('%c HK Ledger 已啟動 ', 'background:#38bdf8;color:#04121f;border-radius:4px',
     '\n資料模式：' + (App.supabase.isConfigured() ? 'Supabase 雲端同步（登入後啟用）' : '本機 localStorage'),
@@ -563,24 +892,6 @@ function registerSW() {
   if (!('serviceWorker' in navigator)) return;
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(e => console.warn('[sw] 註冊失敗：', e));
-  });
-}
-
-/* ── iOS「加入主畫面」提示 ──────────────────────────────── */
-function setupInstallHint() {
-  const hint = document.getElementById('installHint');
-  if (!hint) return;
-  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const standalone = (window.navigator.standalone === true) || window.matchMedia('(display-mode: standalone)').matches;
-  let dismissed = false;
-  try { dismissed = localStorage.getItem('hk_hideInstallHint') === '1'; } catch (e) {}
-  if (isIOS && !standalone && !dismissed) {
-    setTimeout(() => { if (!document.body.classList.contains('auth-locked')) hint.classList.remove('hidden'); }, 2600);
-  }
-  const close = document.getElementById('installHintClose');
-  if (close) close.addEventListener('click', () => {
-    hint.classList.add('hidden');
-    try { localStorage.setItem('hk_hideInstallHint', '1'); } catch (e) {}
   });
 }
 

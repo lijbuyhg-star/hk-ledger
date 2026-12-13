@@ -49,25 +49,53 @@ App.supabase = (function () {
 
   /* ── 名字 + 密碼 帳號（免 Email）────────────────────────────
    * 使用者只需輸入「名字 + 密碼」。底層仍用 Supabase 的 Email/Password：
-   *   - 把名字確定性合成一個專屬 email（同名＝同帳號）。
-   *   - 把密碼確定性包裝成固定長度字串，長度/內容皆不受限（不強制 6 位或數字）。
+   *   - 把名字以 SHA-256 合成一個專屬 email（同名＝同帳號，且不可反推）。
+   *   - 把「名字 + 密碼」以 PBKDF2-SHA256 加鹽派生為定長強密碼（非可逆、抗離線爆破）。
    * 亦相容舊有 Email 帳號：輸入含 @ 者一律視為 Email 直接使用。
+   * 注意：派生方式已升級，舊有「名字＋密碼」帳號需重新註冊（同名即可，資料可匯出後再匯入）。
    * ──────────────────────────────────────────────────────── */
+  const enc = new TextEncoder();
   function looksLikeEmail(v) { return String(v || '').indexOf('@') >= 0; }
-  function hashName(s) {
+  function hasSubtle() { return !!(window.crypto && crypto.subtle && crypto.subtle.importKey); }
+  async function sha256Bytes(str) {
+    const buf = await crypto.subtle.digest('SHA-256', enc.encode(str));
+    return new Uint8Array(buf);
+  }
+  function toHex(bytes) { return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join(''); }
+
+  /** 由名字合成 email（中文亦適用，同名必得同 email；以 SHA-256 取定長值不可反推）*/
+  async function emailFor(name) {
+    const n = String(name || '').trim().toLowerCase();
+    const slug = n.replace(/[^a-z0-9]/g, '').slice(0, 24);
+    if (!hasSubtle()) return legacyEmailFor(n);
+    const hash = toHex(await sha256Bytes(n)).slice(0, 20);
+    return (slug || 'u') + '-' + hash + '@hkledger.app';
+  }
+
+  /** 由「名字 + 原密碼」以 PBKDF2-SHA256 確定性派生為定長強密碼（登入／註冊一致）*/
+  async function passwordBox(name, raw) {
+    const n = String(name || '').trim().toLowerCase();
+    if (!hasSubtle()) return legacyPasswordBox(n, raw);
+    const base = n + '\u0000' + String(raw || '');
+    const salt = await sha256Bytes('hkledger|' + n);
+    const keyMat = await crypto.subtle.importKey('raw', enc.encode(base), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt, iterations: 120000, hash: 'SHA-256' }, keyMat, 256);
+    return 'hk1$' + toHex(new Uint8Array(bits));
+  }
+
+  /* 舊版（非加密）派生：僅在無 Web Crypto 的舊環境作後備 */
+  function legacyHashName(s) {
     let h = 5381;
     for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
     return h.toString(36);
   }
-  /** 由名字合成 email（中文亦適用，同名必得同 email）*/
-  function emailFor(name) {
-    const n = String(name || '').trim().toLowerCase();
+  function legacyEmailFor(n) {
     const slug = n.replace(/[^a-z0-9]/g, '').slice(0, 24);
-    return (slug || 'u') + '-' + hashName(n) + '@hkledger.app';
+    return (slug || 'u') + '-' + legacyHashName(n) + '@hkledger.app';
   }
-  /** 由「名字 + 原密碼」確定性包裝為固定長度密碼（登入／註冊一致）*/
-  function passwordBox(name, raw) {
-    const base = String(name || '').trim().toLowerCase() + '\u0000' + String(raw || '');
+  function legacyPasswordBox(n, raw) {
+    const base = n + '\u0000' + String(raw || '');
     let a = 5381, b = 52711;
     for (let i = 0; i < base.length; i++) {
       const c = base.charCodeAt(i);
@@ -89,16 +117,17 @@ App.supabase = (function () {
   async function signIn(id, password) {
     const c = getClient(); if (!c) throw new Error('Supabase 未設定');
     const byEmail = looksLikeEmail(id);
-    const email = byEmail ? String(id).trim().toLowerCase() : emailFor(id);
-    const pw = byEmail ? password : passwordBox(id, password);
+    const email = byEmail ? String(id).trim().toLowerCase() : await emailFor(id);
+    const pw = byEmail ? password : await passwordBox(id, password);
     return c.auth.signInWithPassword({ email, password: pw });
   }
   /** 註冊（id 可為「名字」或 Email）*/
   async function signUp(id, password) {
     const c = getClient(); if (!c) throw new Error('Supabase 未設定');
     const byEmail = looksLikeEmail(id);
-    const email = byEmail ? String(id).trim().toLowerCase() : emailFor(id);
-    const pw = byEmail ? password : passwordBox(id, password);
+    if (!byEmail && String(password || '').length < 8) throw new Error('密碼至少 8 位，請加長一些');
+    const email = byEmail ? String(id).trim().toLowerCase() : await emailFor(id);
+    const pw = byEmail ? password : await passwordBox(id, password);
     return c.auth.signUp({
       email, password: pw,
       options: { data: { display_name: byEmail ? '' : String(id).trim() } },

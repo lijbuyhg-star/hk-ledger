@@ -39,43 +39,25 @@
   <div style="text-align:center;color:var(--txt-dim);font-size:.82rem"><span class="auth-spin"></span>載入中…</div>
 </div></div>
 
-<!-- ══════════ iOS「加入主畫面」提示 ══════════ -->
-<div class="install-hint hidden" id="installHint">
-  <span>📱 想當成 App 用？點下方「分享」→「加入主畫面」</span>
-  <button class="btn sm ghost" id="installHintClose">知道了</button>
-</div>
-
 <!-- ══════════ 頂部固定欄：帳本切換 + 即時指標 ══════════ -->
 <div class="appbar">
 <header class="topbar">
-  <div class="brand">💰 HK Ledger <small>香港多帳本記帳</small></div>
+  <div class="topbar-group">
+    <select id="ledgerSelect" class="ledger-pick" title="切換帳本"></select>
+    <button class="btn sm ghost icon-btn" id="btnNewLedger" title="新增帳本" aria-label="新增帳本">＋</button>
+  </div>
 
-  <div class="ledger-switch">
-    <label style="margin:0" for="ledgerSelect">帳本</label>
-    <select id="ledgerSelect" style="width:auto"></select>
-    <button class="btn sm" id="btnNewLedger" title="新增帳本">＋帳本</button>
+  <div class="topbar-actions">
+    <button class="btn sm ghost icon-btn" id="btnFx" title="即時匯率" aria-label="即時匯率">💱</button>
+    <button class="btn sm ghost icon-btn" id="btnTheme" title="切換淺色 / 深色背景" aria-label="切換背景">🌙</button>
+    <button class="btn sm ghost icon-btn" id="btnSettings" title="設定" aria-label="設定">⚙️</button>
   </div>
 
   <div class="kpi-row" id="kpiRow"></div>
 
-  <div class="spacer"></div>
-
-  <div class="kpi" title="全資產折算港幣總淨資產">
+  <div class="kpi net-kpi" title="全資產折算港幣總淨資產">
     <div class="lbl">總淨資產 (HKD)</div>
     <div class="val accent" id="kpiNetAssets">—</div>
-  </div>
-
-  <div class="ledger-switch">
-    <label style="margin:0" for="curSelect">顯示幣別</label>
-    <select id="curSelect" style="width:auto"></select>
-    <button class="btn sm" id="btnFxRefresh" title="查看即時匯率並更新">💱 即時匯率</button>
-  </div>
-
-  <button class="btn sm ghost icon-btn" id="btnTheme" title="切換淺色 / 深色背景">🌙</button>
-
-  <div class="user-box hidden" id="userBox">
-    <span class="user-name" id="userName">👤 —</span>
-    <button class="btn sm ghost" id="btnLogout" title="登出">登出</button>
   </div>
 </header>
 
@@ -101,9 +83,6 @@
 <!-- ══════════ 右下角：傳統手動表單記帳（浮動按鈕）══════════ -->
 <button class="fab" id="fabManual" title="傳統手動表單記帳" aria-label="手動記帳">＋</button>
 
-<!-- ══════════ 隱蔽設定入口（左下角極淡，滑鼠移入才明顯）══════════ -->
-<button class="gear-secret" id="btnSettings" title="設定" aria-label="設定">⚙</button>
-
 <!-- ══════════ 模組化載入（依相依順序）══════════ -->
 <script src="js/config.js"></script>
 <script>
@@ -118,7 +97,6 @@
 <script src="js/core/fmt.js"></script>
 <script src="js/core/currency.js"></script>
 <script src="js/core/store.js"></script>
-<script src="js/core/nlp.js"></script>
 <script src="js/core/ai.js"></script>
 <script src="js/core/settlement.js"></script>
 <script src="js/core/supabase.js"></script>
@@ -130,6 +108,7 @@
 <script src="js/views/accounts.js"></script>
 <script src="js/views/groups.js"></script>
 <script src="js/views/reports.js"></script>
+<script src="js/views/chat.js"></script>
 
 <script src="js/app.js"></script>
 </body>

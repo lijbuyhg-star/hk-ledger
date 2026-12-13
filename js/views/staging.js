@@ -12,6 +12,7 @@ App.views.staging = {
 
   render(root) {
     const S = App.store, fmt = App.fmt;
+    document.body.classList.remove('has-pickbar');   // 重置（多選列固定時才重新加上）
     const items = S.stagingOf(S.get().activeLedgerId);
 
     // 清掉已不存在的已選項
@@ -46,17 +47,17 @@ App.views.staging = {
       </div>
 
       <div class="flex between wrap mb">
-        <span class="muted tiny">點卡片內的欄位即可修改；勾選後按下方浮動列一次入帳。</span>
+        <span class="muted tiny">點卡片內的欄位即可修改；勾選後按「已選」列一次入帳。</span>
         <button class="btn sm ghost" id="stgAll">全選</button>
       </div>
-
-      <div class="stg-list" id="stgList">${items.map(card).join('')}</div>
 
       <div class="stg-float hidden" id="stgFloat">
         <span class="tiny" id="stgPicked">已選 0 筆</span>
         <button class="btn green" id="stgPost">✓ 確認入帳</button>
         <button class="btn ghost red" id="stgDel">刪除</button>
-      </div>`;
+      </div>
+
+      <div class="stg-list" id="stgList">${items.map(card).join('')}</div>`;
 
     // 還原勾選狀態
     root.querySelectorAll('.stg-chk').forEach(c => { c.checked = selected.has(c.dataset.id); });
@@ -94,13 +95,23 @@ App.views.staging = {
     });
 
     // 單筆確認 / 刪除（事件委派）
-    list.addEventListener('click', (e) => {
+    list.addEventListener('click', async (e) => {
       const cardEl = e.target.closest('.stg-card'); if (!cardEl) return;
       const id = cardEl.dataset.id;
       if (e.target.closest('.stg-post-one')) {
+        const ok = await App.ui.confirm({
+          title: '確認入帳', okText: '確認入帳',
+          message: '確定將此筆入帳？\n確認後會扣除對應帳戶餘額，並寫入正式交易。',
+        });
+        if (!ok) return;
         cardEl.classList.add('flash-ok');
         animateOut(cardEl, () => { S.postStaging(id); selected.delete(id); toast('✅ 已單筆入帳'); });
       } else if (e.target.closest('.stg-del-one')) {
+        const ok = await App.ui.confirm({
+          title: '刪除待驗證項目', okText: '確定刪除', danger: true,
+          message: '確定刪除此筆待驗證項目？此操作無法復原。',
+        });
+        if (!ok) return;
         animateOut(cardEl, () => { S.removeStaging(id); selected.delete(id); toast('已刪除 1 筆'); });
       }
     });
@@ -108,17 +119,26 @@ App.views.staging = {
     // 浮動操作列
     const bPost = root.querySelector('#stgPost');
     const bDel = root.querySelector('#stgDel');
-    if (bPost) bPost.addEventListener('click', () => {
+    if (bPost) bPost.addEventListener('click', async () => {
       const ids = Array.from(selected);
       if (!ids.length) return toast('請先勾選要入帳的項目');
-      if (!confirm(`確認將 ${ids.length} 筆項目入帳？將扣除對應帳戶餘額。`)) return;
+      const ok = await App.ui.confirm({
+        title: '確認入帳', okText: '確認入帳',
+        message: `確認將 ${ids.length} 筆項目入帳？\n將扣除對應帳戶餘額並寫入正式交易。`,
+      });
+      if (!ok) return;
       S.postAllStaging(ids);
       selected.clear();
       toast('✅ 已入帳 ' + ids.length + ' 筆');
     });
-    if (bDel) bDel.addEventListener('click', () => {
+    if (bDel) bDel.addEventListener('click', async () => {
       const ids = Array.from(selected);
       if (!ids.length) return toast('請先勾選要刪除的項目');
+      const ok = await App.ui.confirm({
+        title: '刪除待驗證項目', okText: '確定刪除', danger: true,
+        message: `確定刪除已選的 ${ids.length} 筆待驗證項目？此操作無法復原。`,
+      });
+      if (!ok) return;
       ids.forEach(id => S.removeStaging(id));
       selected.clear();
       toast('已刪除 ' + ids.length + ' 筆');
@@ -133,8 +153,10 @@ function syncFloat(root) {
   if (selected.size) {
     bar.classList.remove('hidden');
     bar.querySelector('#stgPicked').textContent = '已選 ' + selected.size + ' 筆';
+    document.body.classList.add('has-pickbar');       // 固定列顯示時隱藏 FAB
   } else {
     bar.classList.add('hidden');
+    document.body.classList.remove('has-pickbar');
   }
   const all = root.querySelector('#stgAll');
   if (all) {
@@ -151,8 +173,8 @@ function animateOut(el, done) {
 /* ── 單張待驗證卡片 ─────────────────────────────────────── */
 function card(it) {
   const fmt = App.fmt, S = App.store;
-  const cats = App.data.categories.map(c =>
-    `<option value="${c.id}" ${c.id === it.categoryId ? 'selected' : ''}>${c.icon} ${c.name}</option>`).join('');
+  const cats = App.data.listFor('expense').concat(App.data.listFor('income')).map(c =>
+    `<option value="${c.id}" ${c.id === it.categoryId ? 'selected' : ''}>${esc(c.icon)} ${c.parentId ? '↳ ' : ''}${esc(c.name)}</option>`).join('');
   const accts = allAccountOptions(S.get().accounts, it.accountId);
 
   const list = (App.currency && App.currency.list) ? App.currency.list().slice() : ['HKD', 'JPY', 'USD', 'CNY'];
@@ -160,22 +182,24 @@ function card(it) {
   const cur = list.map(c => `<option value="${c}" ${c === it.currency ? 'selected' : ''}>${c}</option>`).join('');
 
   const hi = it.confidence === 'high';
+  const cat = App.data.getCategory(it.categoryId) || { icon: '🏷️', name: '未分類' };
   return `<div class="stg-card ${hi ? '' : 'low'}" data-id="${it.id}">
     <div class="stg-head">
-      <label class="stg-pick"><input type="checkbox" class="stg-chk" data-id="${it.id}" /></label>
+      <label class="stg-pick"><input type="checkbox" class="stg-chk" data-id="${it.id}" aria-label="選取項目" /></label>
+      <span class="stg-cat" title="分類：${esc(cat.name)}">${esc(cat.icon)}</span>
       <input class="stg-merchant inline-edit" data-field="merchant" value="${esc(it.merchant)}" placeholder="商戶名稱" />
       <span class="badge ${hi ? 'high' : 'low'}">${hi ? '高信心' : '低信心'}</span>
     </div>
     <div class="stg-meta">
       <span class="badge src">${esc(it.source)}</span>
-      <input type="text" readonly data-cal class="stg-date inline-edit" data-field="date" value="${it.date}" />
+      <input type="text" readonly data-cal class="stg-date inline-edit" data-field="date" value="${it.date}" aria-label="日期" />
     </div>
     ${it.explain ? `<div class="stg-explain">🤖 ${esc(it.explain)}</div>` : ''}
     <div class="stg-body">
       <div class="stg-amt">
         <div class="stg-input">
-          <input type="number" step="0.01" class="inline-edit" data-field="amount" value="${it.amount}" />
-          <select class="inline-edit" data-field="currency">${cur}</select>
+          <input type="number" step="0.01" class="inline-edit" data-field="amount" value="${it.amount}" aria-label="金額" />
+          <select class="inline-edit" data-field="currency" aria-label="幣別">${cur}</select>
         </div>
         <div class="hkd-cell">≈ <b>${fmt.hkd(it.amountHKD)}</b></div>
       </div>
