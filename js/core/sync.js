@@ -7,7 +7,7 @@
  * ============================================================ */
 window.App = window.App || {};
 App.sync = (function () {
-  const TABLES = ['ledgers', 'accounts', 'transactions', 'staging_items', 'budgets', 'savings_goals', 'groups', 'group_members', 'group_entries'];
+  const TABLES = ['ledgers', 'accounts', 'transactions', 'transfers', 'staging_items', 'budgets', 'savings_goals', 'groups', 'group_members', 'group_entries'];
   const listeners = [];
 
   let userId = null;
@@ -54,6 +54,16 @@ App.sync = (function () {
       splits: t.splits || null,
     };
   }
+  function toRemoteTransfer(tr, acctIds) {
+    return {
+      id: tr.id, ledger_id: tr.ledgerId,
+      from_account_id: acctIds.has(tr.fromAccountId) ? tr.fromAccountId : null,
+      to_account_id: acctIds.has(tr.toAccountId) ? tr.toAccountId : null,
+      amount: num(tr.amount), currency: tr.currency || 'HKD',
+      amount_hkd: num(tr.amountHKD), date: tr.date || App.fmt.date(new Date()),
+      note: tr.note || null,
+    };
+  }
   function toRemoteStaging(x, acctIds, catIds) {
     return {
       id: x.id, ledger_id: x.ledgerId,
@@ -72,6 +82,7 @@ App.sync = (function () {
     const ledgers = (r.ledgers || []).map(x => ({ id: x.id, name: x.name, icon: x.icon || '📁', type: x.type || 'daily', baseCurrency: x.base_currency || 'HKD' }));
     const accounts = (r.accounts || []).map(x => ({ id: x.id, ledgerId: x.ledger_id, name: x.name, group: x.acct_group || 'bank', institution: x.institution || '', currency: x.currency || 'HKD', balance: num(x.balance), historicalRate: num(x.historical_rate) || 1 }));
     const transactions = (r.transactions || []).map(x => ({ id: x.id, ledgerId: x.ledger_id, accountId: x.account_id, categoryId: x.category_id, merchant: x.merchant || '', amount: num(x.amount), currency: x.currency || 'HKD', amountHKD: num(x.amount_hkd), date: x.date, note: x.note || '', type: x.type || 'expense', source: x.source || 'manual', splits: x.splits || null }));
+    const transfers = (r.transfers || []).map(x => ({ id: x.id, ledgerId: x.ledger_id, fromAccountId: x.from_account_id, toAccountId: x.to_account_id, amount: num(x.amount), currency: x.currency || 'HKD', amountHKD: num(x.amount_hkd), date: x.date, note: x.note || '' }));
     const staging = (r.staging_items || []).map(x => ({ id: x.id, ledgerId: x.ledger_id, accountId: x.account_id, categoryId: x.category_id, source: x.source || 'AI', confidence: x.confidence || 'high', merchant: x.merchant || '', amount: num(x.amount), currency: x.currency || 'HKD', amountHKD: num(x.amount_hkd), date: x.date, note: x.note || '', rawText: x.raw_text || '', splits: x.splits || null, explain: x.ai_explain || '' }));
     const budgets = {};
     (r.budgets || []).forEach(x => { budgets[x.ledger_id] = { total: num(x.total), categories: x.categories || {} }; });
@@ -90,14 +101,56 @@ App.sync = (function () {
     });
 
     // 盡量沿用目前的活動帳本，避免每次同步／重載後被重設為第一個帳本
-    const curActive = App.store.get().activeLedgerId;
+    const cur = App.store.get();
+    const curActive = cur.activeLedgerId;
     const activeLedgerId = (curActive && ledgers.some(l => l.id === curActive)) ? curActive : (ledgers.length ? ledgers[0].id : null);
+    // 本機專屬欄位（垃圾桶 / 人物名單 / 自訂分類）：雲端 app_state 有值即採用，
+    // 否則沿用目前本機資料，避免每次同步 / 登入 / 重載被清空。
+    const ls = (r.app_state && typeof r.app_state === 'object') ? r.app_state : null;
+    const keepArr = (k) => (ls && Array.isArray(ls[k])) ? ls[k] : (Array.isArray(cur[k]) ? cur[k] : []);
     return {
-      ledgers, accounts, transactions, staging, budgets, goals, groups, groupEntries,
+      ledgers, accounts, transactions, transfers, staging, budgets, goals, groups, groupEntries,
       activeLedgerId,
-      displayCurrency: App.store.get().displayCurrency || 'HKD',
+      displayCurrency: cur.displayCurrency || 'HKD',
+      _trash: keepArr('_trash'),
+      _people: keepArr('_people'),
+      _customCats: keepArr('_customCats'),
+      _removedCats: keepArr('_removedCats'),
       _meta: { version: 3, createdAt: new Date().toISOString() },
     };
+  }
+
+  // ── 合併雲端與本機 ───────────────────────────────────────
+  // 重新載入時若雲端落後（例如某次寫入失敗），直接以雲端覆蓋本機會清空未同步的紀錄。
+  // 因此改為「聯集」：同 id 以本機為優先（本機可能是較新的編輯），兩邊紀錄都保留。
+  function mergeList(localList, remoteList) {
+    const map = new Map();
+    (remoteList || []).forEach(x => { if (x && x.id != null) map.set(x.id, x); });
+    (localList || []).forEach(x => { if (x && x.id != null) map.set(x.id, x); });
+    return Array.from(map.values());
+  }
+  function mergeState(remote) {
+    const local = App.store.get();
+    const groupIds = new Set();
+    (remote.groups || []).forEach(g => groupIds.add(g.id));
+    (local.groups || []).forEach(g => groupIds.add(g.id));
+    const rGroups = new Map((remote.groups || []).map(g => [g.id, g]));
+    const lGroups = new Map((local.groups || []).map(g => [g.id, g]));
+    const groups = Array.from(groupIds).map(id => {
+      const lg = lGroups.get(id), rg = rGroups.get(id);
+      return Object.assign({}, lg || rg, { members: mergeList(lg && lg.members, rg && rg.members) });
+    });
+    return Object.assign({}, remote, {
+      ledgers: mergeList(local.ledgers, remote.ledgers),
+      accounts: mergeList(local.accounts, remote.accounts),
+      transactions: mergeList(local.transactions, remote.transactions),
+      transfers: mergeList(local.transfers, remote.transfers),
+      staging: mergeList(local.staging, remote.staging),
+      goals: mergeList(local.goals, remote.goals),
+      groups,
+      groupEntries: mergeList(local.groupEntries, remote.groupEntries),
+      budgets: Object.assign({}, remote.budgets || {}, local.budgets || {}),
+    });
   }
 
   // ── 讀取 ─────────────────────────────────────────────────
@@ -109,6 +162,12 @@ App.sync = (function () {
       if (error) { lastError = t + '（' + error.message + '）'; console.warn('[sync] 讀取 ' + t + ' 失敗：', error.message); rows[t] = []; continue; }
       rows[t] = data || [];
     }
+    // 本機專屬欄位（垃圾桶 / 人物名單 / 自訂分類）：存於 app_state 單列（RLS 已限定本人）
+    try {
+      const { data, error } = await c.from('app_state').select('data');
+      if (error) { console.warn('[sync] 讀取 app_state 失敗（可忽略）：', error.message); rows.app_state = null; }
+      else rows.app_state = (data && data[0] && data[0].data) || null;
+    } catch (e) { rows.app_state = null; }
     return mapIn(rows);
   }
 
@@ -142,6 +201,7 @@ App.sync = (function () {
       const acctIds = new Set(myAccts.map(a => a.id));
       const catIds = new Set(App.data.categories.map(x => x.id));
       const myTx = s.transactions.filter(t => ledIds.has(t.ledgerId));
+      const myTransfers = (s.transfers || []).filter(tr => ledIds.has(tr.ledgerId));
       const myStg = s.staging.filter(x => ledIds.has(x.ledgerId));
       const myGoals = s.goals.filter(g => ledIds.has(g.ledgerId));
       const myGroups = s.groups.filter(g => ledIds.has(g.ledgerId));
@@ -152,6 +212,7 @@ App.sync = (function () {
       await upsert(c, 'ledgers', s.ledgers.map(l => toRemoteLedger(l, userId)));
       await upsert(c, 'accounts', myAccts.map(toRemoteAccount));
       await upsert(c, 'transactions', myTx.map(t => toRemoteTx(t, acctIds, catIds)));
+      await upsert(c, 'transfers', myTransfers.map(tr => toRemoteTransfer(tr, acctIds)));
       await upsert(c, 'staging_items', myStg.map(x => toRemoteStaging(x, acctIds, catIds)));
       await upsert(c, 'budgets', s.ledgers.map(l => ({ ledger_id: l.id, total: num((s.budgets[l.id] || {}).total), categories: (s.budgets[l.id] || {}).categories || {} })), 'ledger_id');
       await upsert(c, 'savings_goals', myGoals.map(g => ({ id: g.id, ledger_id: g.ledgerId, name: g.name, icon: g.icon || '🎯', target: num(g.target), saved: num(g.saved), deadline: g.deadline || null })));
@@ -168,12 +229,25 @@ App.sync = (function () {
         return { id: e.id, group_id: e.groupId, date: e.date || App.fmt.date(new Date()), description: e.desc || '', payer_id: memIds.has(e.payer) ? e.payer : null, amount_hkd: num(e.amountHKD), shares: e.shares || {} };
       }));
 
+      // 本機專屬欄位（垃圾桶 / 人物名單 / 自訂分類）以單列 JSON 長期保存
+      await upsert(c, 'app_state', [{
+        user_id: userId,
+        data: {
+          _trash: s._trash || [],
+          _people: s._people || [],
+          _customCats: s._customCats || [],
+          _removedCats: s._removedCats || [],
+        },
+        updated_at: new Date().toISOString(),
+      }], 'user_id');
+
       // 清理本機已刪除、雲端仍存在的列（子表先刪，避免外鍵阻擋）
       await prune(c, 'group_entries', myEntries.map(e => e.id));
       await prune(c, 'group_members', members.map(m => m.id));
       await prune(c, 'groups', myGroups.map(g => g.id));
       await prune(c, 'staging_items', myStg.map(x => x.id));
       await prune(c, 'transactions', myTx.map(t => t.id));
+      await prune(c, 'transfers', myTransfers.map(tr => tr.id));
       await prune(c, 'savings_goals', myGoals.map(g => g.id));
       await prune(c, 'accounts', myAccts.map(a => a.id));
       await prune(c, 'budgets', s.ledgers.map(l => l.id), 'ledger_id');
@@ -212,10 +286,13 @@ App.sync = (function () {
     const remote = await pull();
     if (!remote) { emit(); return; }
     if (remote.ledgers.length) {
+      // 合併雲端與本機（聯集），避免雲端落後時覆蓋並清空本機未同步的紀錄
       applying = true;
-      App.store.replaceState(remote);
+      App.store.replaceState(mergeState(remote));
       applying = false;
       lastSyncAt = new Date();
+      // 合併結果寫回雲端，讓兩邊最終一致
+      await pushNow();
     } else {
       // 雲端空白 → 把本機現有資料上傳
       await pushNow();
@@ -226,7 +303,8 @@ App.sync = (function () {
 
   async function boot() {
     if (!on()) return;
-    if (!bound) { bound = true; App.store.subscribe(() => schedule()); }
+    // 清空本機（reason='reset'）不應回寫雲端，否則「清空本機資料」會連雲端一併清空
+    if (!bound) { bound = true; App.store.subscribe((_s, reason) => { if (reason === 'reset') return; schedule(); }); }
     // 延後處理，避免在 supabase 的 auth 回呼中直接再呼叫 API 造成死鎖
     App.supabase.onAuthChange((_event, session) => { setTimeout(() => { handleSession(session); }, 0); });
   }

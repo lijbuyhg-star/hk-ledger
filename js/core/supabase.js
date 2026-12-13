@@ -119,7 +119,16 @@ App.supabase = (function () {
     const byEmail = looksLikeEmail(id);
     const email = byEmail ? String(id).trim().toLowerCase() : await emailFor(id);
     const pw = byEmail ? password : await passwordBox(id, password);
-    return c.auth.signInWithPassword({ email, password: pw });
+    const r = await c.auth.signInWithPassword({ email, password: pw });
+    // 兼容舊帳號：派生方式升級（9ada1fe）前建立、以「名稱＋密碼」註冊的帳號，
+    // 其對應 email 與密碼皆不同。新方式失敗時，自動改用舊派生再試一次，
+    // 讓舊用戶仍能登入並取回雲端資料（僅在首次失敗時觸發，不影響正常帳號）。
+    if (r.error && !byEmail && /Invalid login credentials/i.test(r.error.message || '')) {
+      const n = String(id).trim().toLowerCase();
+      const r2 = await c.auth.signInWithPassword({ email: legacyEmailFor(n), password: legacyPasswordBox(n, password) });
+      if (!r2.error) return r2;
+    }
+    return r;
   }
   /** 註冊（id 可為「名字」或 Email）*/
   async function signUp(id, password) {

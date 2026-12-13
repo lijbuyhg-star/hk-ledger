@@ -1,8 +1,9 @@
 /* ============================================================
  * views/input.js — 記帳輸入面板
- * A) AI 一句話記帳（一律使用 NVIDIA AI，附雲端解釋）→ 每筆給五個按鈕（支出／收入／借出／借入／收回），由使用者一鍵歸類入帳
+ * A) AI 一句話記帳（NVIDIA AI）→ 解析後一律送入「待驗證區」，可在該處高自由度編輯後才入帳
  * B) 相片辨識（NVIDIA VL 視覺）→ 自動送入待驗證區
  * C) 傳統手動表單 → 直接入帳
+ * D) CSV 匯入（通用自動偵測欄位）→ 送入待驗證區（見 views/csv.js）
  * ============================================================ */
 window.App = window.App || {}; App.views = App.views || {};
 
@@ -10,7 +11,7 @@ App.views.input = {
   title: '記帳輸入',
   _tab: 'ai',
   _photo: null,          // { dataUrl, base64, mime }（已壓縮）
-  _parsed: [],           // AI 一句話解析結果：[{ item, added }]（added = 已加入的動作，未加入為 null）
+  _aiSent: 0,            // 上次 AI 解析並送入待驗證區的筆數（供結果卡顯示；跨重繪保留）
 
   /** 供右下角 FAB 呼叫：直接開啟「傳統手動表單」分頁，可指定預選分類 */
   openManualEntry(catId) {
@@ -24,19 +25,22 @@ App.views.input = {
     const noAcct = !App.store.accountsOf(App.store.get().activeLedgerId).length;
     root.innerHTML = `
       <div class="section-title">✍️ 記帳輸入面板</div>
-      ${noAcct ? `<div class="notice mb">⚠️ 目前尚無帳戶。記帳前建議先到「<a href="#" id="goAcct">🏦 帳戶與預算</a>」新增最少一個帳戶，AI 才能自動對應扣款帳戶。</div>` : ''}
+      ${noAcct ? `<div class="notice mb">⚠️ 目前尚無帳戶。記帳前建議先到「<a href="#" id="goAcct">🏦 帳戶與預算</a>」新增最少一個帳戶，才能對應扣款帳戶。</div>` : ''}
       <div class="card">
         <div class="tabs" id="inTabs">
           <button data-tab="ai" class="${t === 'ai' ? 'active' : ''}">AI 一句話記帳</button>
           <button data-tab="photo" class="${t === 'photo' ? 'active' : ''}">相片辨識記帳</button>
           <button data-tab="manual" class="${t === 'manual' ? 'active' : ''}">傳統手動表單</button>
+          <button data-tab="csv" class="${t === 'csv' ? 'active' : ''}">CSV 匯入</button>
         </div>
         <div id="tabAi" class="${t === 'ai' ? '' : 'hidden'}">${tabAi()}</div>
         <div id="tabPhoto" class="${t === 'photo' ? '' : 'hidden'}">${tabPhoto()}</div>
         <div id="tabManual" class="${t === 'manual' ? '' : 'hidden'}">${tabManual()}</div>
+        <div id="tabCsv" class="${t === 'csv' ? '' : 'hidden'}">${tabCsv()}</div>
       </div>`;
 
     this._bind(root);
+    if (t === 'csv' && App.views.csv) App.views.csv.mount(root.querySelector('#csvMount'));
   },
 
   _bind(root) {
@@ -51,35 +55,37 @@ App.views.input = {
       self._tab = b.dataset.tab;
       root.querySelectorAll('#inTabs button').forEach(x => x.classList.remove('active'));
       b.classList.add('active');
-      ['ai', 'photo', 'manual'].forEach(t => root.querySelector('#tab' + cap(t)).classList.add('hidden'));
+      ['ai', 'photo', 'manual', 'csv'].forEach(t => root.querySelector('#tab' + cap(t)).classList.add('hidden'));
       root.querySelector('#tab' + cap(b.dataset.tab)).classList.remove('hidden');
+      if (b.dataset.tab === 'csv' && App.views.csv) App.views.csv.mount(root.querySelector('#csvMount'));
     }));
 
-    // ── A：AI 一句話（一律 NVIDIA AI，附解釋）→ 每筆五個按鈕由使用者歸類入帳 ──
+    // ── A：AI 一句話 → 解析後一律送入「待驗證區」（不直接入帳，可於該處高自由度編輯）──
     root.querySelector('#aiParse').addEventListener('click', async () => {
       const text = root.querySelector('#aiText').value.trim();
       if (!text) return toast('請先輸入一句話');
       const out = root.querySelector('#aiPreview');
+      self._aiSent = 0;
       out.innerHTML = '<div class="notice">🤖 AI 正在解析並產生解釋…</div>';
       try {
         const parsedList = await App.ai.parseTransaction(text, { accounts: accounts(), defaultCurrency: 'HKD', text });
         const list = Array.isArray(parsedList) ? parsedList : [parsedList];
-        self._parsed = list.map(p => ({ item: p, added: null }));
-        out.innerHTML = renderParsedCards();
-        toast('✅ 已解析 ' + list.length + ' 筆，請選擇加入方式');
+        self._aiSent = list.length;   // 先記錄筆數，後續 addStaging 觸發重繪時結果卡才顯示得出來
+        list.forEach(p => S.addStaging(Object.assign({}, p)));
+        toast('✅ 已解析 ' + list.length + ' 筆，已送入待驗證區');
+        App.router.updateNav();
       } catch (e) {
         // 全部靠 AI：失敗只報錯誤代碼，不產生任何記錄
+        self._aiSent = 0;
         const code = (e && e.code) || 'AI_009';
         out.innerHTML = `<div class="notice">❌ AI 無法解析（${esc(code)}）：${esc(App.ai.errText(code))}<br><span class="muted tiny">未產生任何記錄，請稍後重試，或改用「傳統手動表單」。</span></div>`;
       }
     });
 
-    // 解析結果卡片：五個按鈕（支出／收入／借出／借入／收回）→ 直接入帳；清除則清空結果
+    // 解析結果訊息卡：點「前往核對」跳到待驗證區
     const preview = root.querySelector('#aiPreview');
     if (preview) preview.addEventListener('click', (e) => {
-      if (e.target.closest('#aiClear')) { self._parsed = []; preview.innerHTML = ''; return; }
-      const btn = e.target.closest('button[data-act]');
-      if (btn) self._commitParsed(Number(btn.dataset.idx), btn.dataset.act);
+      if (e.target.closest('#aiGoStaging')) App.router.go('staging');
     });
 
     // ── B：相片辨識（NVIDIA VL 視覺；失敗時自動改用 OCR 抽字再送 AI）──
@@ -141,50 +147,6 @@ App.views.input = {
       root.querySelector('#mLender').value = '';
     });
   },
-
-  /** 把某筆解析結果依使用者選擇（expense/income/lend/borrow/collect）直接入帳 */
-  _commitParsed(idx, act) {
-    const S = App.store;
-    const entry = (this._parsed || [])[idx];
-    if (!entry || entry.added) return;
-    const p = entry.item;
-    const acct = p.accountId ? S.accountById(p.accountId) : null;
-    if (!acct) return toast('請先到「帳戶與預算」新增一個帳戶，才能入帳');
-    const base = {
-      accountId: p.accountId,
-      amount: p.amount,
-      currency: p.currency || 'HKD',
-      date: p.date || App.fmt.date(new Date()),
-      source: 'AI 一句話',
-    };
-    let tx;
-    if (act === 'lend' || act === 'borrow' || act === 'collect') {
-      const isIncome = act !== 'lend';
-      tx = Object.assign(base, {
-        categoryId: isIncome ? 'loan_in' : 'loan_out',
-        type: isIncome ? 'income' : 'expense',
-        merchant: p.person || p.merchant || '（未指定對象）',
-        // 借出：AI 若判為「我還錢給對方(repay)」則沿用 repay，否則記為 lend
-        loanAction: act === 'lend' ? (itemDirection(p) === 'repay' ? 'repay' : 'lend') : act,
-        note: p.note || ({ lend: '借出', borrow: '借入', collect: '收回' }[act]),
-      });
-    } else if (act === 'income') {
-      // 收入：採用 AI 分類；若 AI 給的是借貸或支出分類，退回「其他收入」
-      const cat = App.data.getCategory(p.categoryId);
-      const catId = (cat && cat.type === 'income' && cat.id !== 'loan_in') ? cat.id : 'other_income';
-      tx = Object.assign(base, { categoryId: catId, type: 'income', merchant: p.merchant || p.person || '收入', note: p.note || '' });
-    } else {
-      // 支出：採用 AI 分類；若 AI 給的是借貸分類，退回「其他支出」
-      const cat = App.data.getCategory(p.categoryId);
-      const catId = (cat && cat.type === 'expense' && cat.id !== 'loan_out') ? cat.id : 'other_expense';
-      tx = Object.assign(base, { categoryId: catId, type: 'expense', merchant: p.merchant || '支出', note: p.note || '' });
-    }
-    S.addTransaction(tx);
-    entry.added = act;
-    toast('✅ 已加入' + (ACT_LABEL[act] || '') + '：' + App.fmt.money(tx.amount, tx.currency));
-    const preview = document.querySelector('#aiPreview');
-    if (preview) preview.innerHTML = renderParsedCards();
-  },
 };
 
 function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
@@ -236,93 +198,26 @@ function explainCard(p, title) {
 }
 
 function tabAi() {
+  const sent = (App.views.input && App.views.input._aiSent) || 0;
   return `<div class="field">
-      <label>用自然語言描述這筆帳（交由 AI 解析並產生解釋）</label>
+      <label>用自然語言描述這筆帳（交由 AI 解析）</label>
       <textarea id="aiText" rows="3" placeholder="例：我今日食元氣壽司幫住畀22蚊，跟住晏晝小明又還咗11蚊畀我"></textarea>
     </div>
     <div class="flex wrap">
-      <button class="btn primary" id="aiParse">🧠 用 AI 解析</button>
-      <span class="muted tiny">解析後每筆會給你五個按鈕（支出／收入／借出／借入／收回），由你決定加入哪一種，不會自動入帳。</span>
+      <button class="btn primary" id="aiParse">🧠 用 AI 解析並送入待驗證區</button>
+      <span class="muted tiny">解析後每筆會先送入「待驗證區」，你可在該處自由修改金額、幣別、分類、扣款帳戶、日期與對象，核對後才確認入帳，不會自動扣款。</span>
     </div>
-    <div id="aiPreview" class="mt">${renderParsedCards()}</div>`;
+    <div id="aiPreview" class="mt">${sent ? aiSentCard(sent) : ''}</div>`;
 }
 
-/* ── AI 解析結果卡片：每筆五個按鈕（支出／收入／借出／借入／收回）────────── */
-const DIR_LABEL = {
-  expense: '我的消費（支出）',
-  income: '我的收入（收錢）',
-  lend: '我借出／代墊（支出）',
-  repay: '我還錢給對方（支出）',
-  borrow: '我向對方借錢（收入）',
-  collect: '收回借款（收入）',
-};
-const ACT_LABEL = { expense: '我的支出', income: '收入', lend: '借出', borrow: '借入', collect: '收回' };
-
-/** 解析結果的款項性質：優先取 AI 的 direction，缺失時由分類推斷 */
-function itemDirection(p) {
-  const d = String((p && p.direction) || '').toLowerCase();
-  if (DIR_LABEL[d]) return d;
-  if (p.categoryId === 'loan_out') return 'lend';
-  if (p.categoryId === 'loan_in') return 'collect';
-  const cat = App.data.getCategory(p && p.categoryId);
-  if (cat && cat.type === 'income') return 'income';
-  return 'expense';
-}
-/** 依性質推薦的按鈕（五個按鈕之一），用於高亮 */
-function recommendedAct(p) {
-  const d = itemDirection(p);
-  if (d === 'lend' || d === 'repay') return 'lend';
-  if (d === 'borrow') return 'borrow';
-  if (d === 'collect') return 'collect';
-  if (d === 'income') return 'income';
-  return 'expense';
-}
-
-/** 渲染全部解析卡片（供 tabAi 與入帳後更新使用）*/
-function renderParsedCards() {
-  const parsed = (App.views.input && App.views.input._parsed) || [];
-  if (!parsed.length) return '';
+/** AI 解析完成後的提示卡：導向待驗證區（該處提供完整自由編輯）*/
+function aiSentCard(n) {
   return `<div class="card" style="background:var(--bg-2)">
-    <div class="flex between" style="align-items:center">
-      <b>🧠 AI 解析結果（${parsed.length} 筆）</b>
-      <button class="btn sm ghost" id="aiClear">🗑 清除</button>
+    <div class="flex between" style="gap:8px;align-items:center">
+      <b>🧠 AI 已解析 ${n} 筆，已送入待驗證區</b>
+      <button class="btn sm primary" id="aiGoStaging">前往核對 →</button>
     </div>
-    <div class="muted tiny mt">請核對每筆金額，再點按鈕把它加入對應記錄；不會自動入帳。</div>
-    ${parsed.map((e, i) => parsedItemCard(e, i)).join('')}
-  </div>`;
-}
-
-function parsedItemCard(entry, i) {
-  const fmt = App.fmt;
-  const p = entry.item;
-  const cat = App.data.getCategory(p.categoryId);
-  const dir = itemDirection(p);
-  const rec = recommendedAct(p);
-  const acct = App.store.accountById(p.accountId);
-  const ACTS = [
-    { key: 'expense', label: '支出', icon: '💸' },
-    { key: 'income', label: '收入', icon: '💵' },
-    { key: 'lend', label: '借出', icon: '🤝' },
-    { key: 'borrow', label: '借入', icon: '📥' },
-    { key: 'collect', label: '收回', icon: '💰' },
-  ];
-  return `<div class="card mt" style="background:var(--bg)">
-    <div class="flex between">
-      <b>第 ${i + 1} 筆｜${esc(p.merchant || p.person || '（未指定）')} ${fmt.money(p.amount, p.currency)}</b>
-      <span class="badge ${p.confidence === 'high' ? 'high' : 'low'}">${p.confidence === 'high' ? '高信心' : '低信心'}</span>
-    </div>
-    ${p.explain ? `<div class="notice mt">🤖 ${esc(p.explain)}</div>` : ''}
-    <div class="grid cols-3 mt">
-      <div><div class="muted tiny">對象 / 商戶</div><div>${esc(p.person || p.merchant || '—')}</div></div>
-      <div><div class="muted tiny">款項性質</div><div>${DIR_LABEL[dir]}</div></div>
-      <div><div class="muted tiny">AI 建議分類</div><div>${cat ? cat.icon + ' ' + esc(App.data.displayName(p.categoryId)) : '—'}</div></div>
-      <div><div class="muted tiny">HKD 折算</div><div><b>${fmt.hkd(p.amountHKD)}</b></div></div>
-      <div><div class="muted tiny">日期</div><div>${esc(p.date)}</div></div>
-      <div><div class="muted tiny">扣款帳戶</div><div>${acct ? esc(acct.name) : '—'}</div></div>
-    </div>
-    ${entry.added
-      ? `<div class="notice mt">✅ 已加入：${ACT_LABEL[entry.added]}</div>`
-      : `<div class="flex wrap mt">${ACTS.map(a => `<button class="btn sm ${a.key === rec ? 'primary' : 'ghost'}" data-idx="${i}" data-act="${a.key}">${a.icon} 加入${a.label}</button>`).join('')}</div>`}
+    <div class="muted tiny mt">請到「待驗證區」逐筆核對並自由修改<strong>扣款帳戶、日期、對象/商戶、分類、金額與幣別</strong>，確認無誤後再入帳。</div>
   </div>`;
 }
 
@@ -337,6 +232,11 @@ function tabPhoto() {
       <span class="muted tiny">辨識結果同樣先進入待驗證區，人工核對後才入帳。</span>
     </div>
     <div id="photoPreview" class="mt"></div>`;
+}
+
+function tabCsv() {
+  return `<div class="notice mb">匯入銀行或支付工具匯出的 CSV 檔案。系統會自動偵測欄位，你也可手動調整對應。匯入的每筆資料都會先進入「待驗證區」，核對後才入帳。</div>
+    <div id="csvMount"></div>`;
 }
 
 function tabManual() {

@@ -152,6 +152,23 @@ create table if not exists public.group_entries (
 );
 create index if not exists idx_gentries_group on public.group_entries(group_id);
 
+-- ────────────────────────────────────────────────────────────
+-- 10. 帳戶轉帳（兩個帳戶之間移動資金，不計入收入／支出）
+-- ────────────────────────────────────────────────────────────
+create table if not exists public.transfers (
+  id              uuid primary key default gen_random_uuid(),
+  ledger_id       uuid not null references public.ledgers(id) on delete cascade,
+  from_account_id uuid references public.accounts(id) on delete set null,
+  to_account_id   uuid references public.accounts(id) on delete set null,
+  amount          numeric(16,2) not null,               -- 轉帳原幣金額
+  currency        text not null default 'HKD',
+  amount_hkd      numeric(16,2) not null,               -- 折算港幣
+  date            date not null default current_date,
+  note            text,
+  created_at      timestamptz not null default now()
+);
+create index if not exists idx_transfers_ledger on public.transfers(ledger_id, date desc);
+
 -- ============================================================================
 --  RLS 權限：所有資料以「帳本擁有者」為界，僅本人可讀寫
 -- ============================================================================
@@ -166,6 +183,7 @@ alter table public.savings_goals  enable row level security;
 alter table public.groups         enable row level security;
 alter table public.group_members  enable row level security;
 alter table public.group_entries  enable row level security;
+alter table public.transfers      enable row level security;
 
 -- profiles：本人
 drop policy if exists "own profile" on public.profiles;
@@ -185,7 +203,7 @@ create policy "read categories" on public.categories for select using (true);
 do $$
 declare t text;
 begin
-  foreach t in array array['accounts','transactions','staging_items','budgets','savings_goals','groups'] loop
+  foreach t in array array['accounts','transactions','staging_items','budgets','savings_goals','groups','transfers'] loop
     execute format('drop policy if exists "own %1$s" on public.%1$s;', t);
     execute format($f$
       create policy "own %1$s" on public.%1$s for all
@@ -256,5 +274,25 @@ select a.id, a.ledger_id, a.name, a.currency, a.balance,
        a.historical_rate,
        (a.balance * a.historical_rate) as historical_hkd
 from public.accounts a;
+
+-- ============================================================================
+--  11. 長期記憶：本機專屬資料（垃圾桶 / 借錢清單人物 / 自訂分類）
+--      以單列 JSON 跟隨帳號長期保存於雲端，即使重置網站 / 清瀏覽器 / 換裝置
+--      亦不會流失（前端 core/sync.js 之 app_state 對應）。
+-- ============================================================================
+create table if not exists public.app_state (
+  user_id    uuid primary key references auth.users(id) on delete cascade,
+  data       jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+alter table public.app_state enable row level security;
+drop policy if exists "own app_state" on public.app_state;
+create policy "own app_state" on public.app_state
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- 自訂分類（c_xxxx）存於 app_state，不會寫入全域 categories 表；
+-- 故放寬交易 / 待驗證項目的分類外鍵，避免自訂分類導致整批寫入失敗（資料全部存唔到）。
+alter table public.transactions  drop constraint if exists transactions_category_id_fkey;
+alter table public.staging_items drop constraint if exists staging_items_category_id_fkey;
 
 -- 完成。所有資料表皆為空白，登入後由使用者自行建立帳本 / 帳戶 / 交易。

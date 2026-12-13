@@ -298,7 +298,8 @@ App.ai = (function () {
     const item = sanitizeItem(obj);
     let accountId = item.accountId;
     if (accountId && !accounts.some(a => a.id === accountId)) accountId = null;
-    if (!accountId && accounts[0]) accountId = accounts[0].id;
+    // 不再自動填入「第一個帳戶」：AI 未指定時一律留空，
+    // 交由使用者在待驗證區自行選擇正確的扣款帳戶（避免誤填如「八達通」）。
     const splits = item.splits;
     return Object.assign({}, item, {
       source,
@@ -324,22 +325,29 @@ App.ai = (function () {
     const acctList = accounts.map(a => a.id + '(' + a.name + '/' + a.currency + '/餘額' + a.balance + ')').join('、');
     const sys =
       '你是一個香港記帳助手，熟悉香港人日常講的粵語口語、常用商戶與消費習慣。請把使用者的句子解析成 JSON，只輸出 JSON，不要多餘文字。\n' +
-      '今天是 ' + today() + '。date 規則：只有使用者明確講出日期（如「昨晚」「尋日」「前日」「11月20號」「上星期五」）才換算成該日；沒提到日期時 date 一律填今日（' + today() + '），切勿自行亂填其他日期。\n' +
+      '今天是 ' + today() + '。date 規則：只有使用者明確講出日期（如「琴晚／昨晚」「琴日／尋日」「前日／前天」「11月20號」「上星期五」）才換算成該日（「琴晚／昨晚」「琴日／尋日」＝昨日、「前日」＝前日）；沒提到日期時 date 一律填今日（' + today() + '），切勿自行亂填其他日期。\n' +
       '可選分類 id：' + catList() + '\n' +
       '可選帳戶：' + (acctList || '（尚無帳戶，accountId 填空字串）') + '\n' +
       '輸出格式（務必用 items 陣列）：{"items":[{"date":"YYYY-MM-DD","merchant":"商戶或對方","person":"借貸對象姓名或空字串","direction":"expense|income|lend|repay|borrow|collect","categoryId":"分類id","amount":數字,"currency":"HKD|JPY|USD|CNY|TWD|EUR|GBP|KRW","accountId":"帳戶id或空字串","note":"備註","confidence":"high|low","splits":[{"name":"姓名","share":數字}],"explain":"用一句繁體中文解釋你如何判讀這筆帳（含幣別與款項性質）"}]}\n' +
       '【最重要】一句話若包含多筆金額或多次收支，必須拆成多個 items，各筆金額不可相加、不可合併成一筆：\n' +
       '  - 例「食飯 100，跟住搭車 20」→ items 兩筆（100 與 20），不是一筆 120。\n' +
       '  - 句中以「跟住、然後、又、另外、同埋、之後、再、仲有」等分隔的動作，通常是不同的交易。\n' +
-      'splits 僅在使用者提到平分／夾錢／夾份／AA／攤分／一人一半／代墊給多人時填寫，否則為 null。\n' +
+      'splits 欄位：只在多人共同分擔時填寫，否則為 null；但下面【平分／AA】情況請「拆成兩筆」，這兩筆的 splits 一律填 null。\n' +
+      '【平分／AA（最常見，極重要）】當使用者「自己先付出一整筆共同消費的錢」，並同人平分／AA制／一人一半／各半／各自一半／夾錢／夾份／各 X 元時，一律拆成「兩筆」items（即使句中用字是「我俾錢／我先墊支／我代付／我刷卡」都一樣），不可只記一筆、亦不可把總額記成單一筆：\n' +
+      '  - 第 1 筆：我應負擔的那份 → direction="expense"，categoryId 用該消費的實際分類（食飯 food、搭車／的士 transport、睇戲／玩樂 entertainment、購物 shopping、訂酒店／租住屋 rent、訂閱 subscription 等），amount = 總額 ÷ 人數。\n' +
+      '  - 第 2 筆：對方應付返我嘅份 → direction="lend"，categoryId="loan_out"，person=對方姓名（如「阿明」），merchant 亦填對方姓名，amount = 對方的份額（總額 ÷ 人數）。\n' +
+      '  - 兩筆金額相加須等於總額；這兩筆的 splits 均填 null。\n' +
+      '  - 例：「我同阿明食迴轉壽司 300，我俾錢，平分」→ items 必須兩筆：{food, expense, amount:150} 與 {loan_out, lend, amount:150, person:"阿明"}。\n' +
+      '  - 三人平分 300 → 第 1 筆我的 food 100，其餘兩人各一筆 lend 100（person 各自姓名）。\n' +
+      '  - 例外：若句中沒有「一齊食／一齊用」的共同消費，純粹係「幫人畀晒錢」（我本身無份），請改用下面【代墊優先】只記一筆 lend。\n' +
       '【香港粵語口語對照（使用者日常都這樣講，務必聽得明）】\n' +
       '  金額：「X蚊」「X蚊雞」「X個大洋」＝X 元（如「22蚊」＝22）；「一舊水／一嚿水」＝100；「兩舊／三舊」＝200／300；「舊半」＝150；「廿二」＝22；「半毫／五毫」＝0.5；「幾錢／幾多錢」是在問價，不是金額。\n' +
       '  幣別別稱：「蚊」＝HKD；「人仔／人民幣」＝CNY；「美金／美刀／美元」＝USD；「日圓／日元／円」＝JPY；「台幣」＝TWD；「歐羅」＝EUR；「英鎊」＝GBP；「韓圜」＝KRW。未提及幣別時一律 HKD。\n' +
-      '  日常支出：「食飯／飲茶／食晏／下午茶／打邊爐／燒嘢食／掃街」＝food（餐飲）；「買餸／超市／街市／百佳／惠康」＝groceries；「搭車／搭地鐵／搭的士／打的／巴士／小巴／叮叮／電車／過海」＝transport；「交租／俾租」＝rent；「水費／電費／煤氣／管理費」＝utilities；「電話費／上網費／寬頻」＝telecom；「買衫／買嘢／淘寶／網購」＝shopping；「睇醫生／睇牙／買藥／診所」＝health；「睇戲／唱K／卡拉OK／戲院」＝entertainment；「做gym／健身／瑜伽」＝fitness；「交學費／補習」＝education；「買保險／供保險」＝insurance；「訂閱／月費（Netflix、Spotify）」＝subscription。\n' +
+      '  日常支出：「食飯／飲茶／食晏／下午茶／打邊爐／燒嘢食／掃街」＝food（餐飲）；「買」＋即飲即食的飲品食物（一杯奶茶／手搖飲品／雪糕／早餐／咖啡飲品）亦屬 food（餐飲），但「買」原材料或包裝貨（咖啡豆／茶葉／一箱水）屬 shopping／groceries；「買餸／超市／街市／百佳／惠康」＝groceries；「搭車／搭地鐵／搭的士／打的／巴士／小巴／叮叮／電車／過海／入油／加油／泊車／停車場／隧道費／過路費／租車／纜車／渡輪／船費／高鐵／機場快綫／Uber／八達通增值」＝transport；「交租／俾租」＝rent；「水費／電費／煤氣／管理費」＝utilities；「電話費／上網費／寬頻」＝telecom；「買衫／買嘢／淘寶／網購」＝shopping；「睇醫生／睇牙／買藥／診所」＝health；「睇戲／睇波／睇球賽／唱K／卡拉OK／戲院／演唱會／音樂會／舞台劇／展覽／動漫展／書展／花展／主題樂園／遊樂場／保齡球／桌球／飛鏢／夾公仔／密室逃脫／卡丁車／VR體驗／溜冰／賽馬／温泉／行山／露營／釣魚／划艇／麻雀／攀石／射箭／高爾夫」＝entertainment；「做gym／健身／瑜伽」＝fitness；「交學費／補習」＝education；「買保險／供保險」＝insurance；「訂閱／月費（Netflix、Spotify）」＝subscription。\n' +
       '  收入：「出糧／出人工／份糧／月薪」＝salary；「花紅／年終獎金／bonus」＝bonus；「派息／收息／股息」＝interest；「收利是／𢭃利是／收禮物／收人情」＝gift_in；「收租／其他進帳」＝other_income。以上 direction 一律 income。\n' +
       '  借貸（最易搞錯，務必看清銀碼往哪邊走）：「我借錢俾人／借住俾你／借／墊住／幫佢畀住先／我出住先／賒住」＝銀由我付出 → lend（loan_out）；「佢還錢畀我／畀返錢我／還返我／找數俾我／收回借款」＝銀流入我 → collect（loan_in）；「我還錢／還債／找數／還返俾人」＝銀由我付出 → repay（loan_out）；「我問人借／借咗錢／借我／借住先」＝銀流入我 → borrow（loan_in）。\n' +
       '  「找數／埋單」一般指自己結帳付款＝一般支出，除非句中明確是替人墊付或還錢。\n' +
-      '  【代墊優先】只要句中出現「幫…畀／幫住畀／幫佢畀／幫人畀／幫我墊／代墊／墊支／墊住／出住先」等「我代別人付款」語意，該筆一律 categoryId 用 loan_out（lend）。此時即使句中也出現餐廳、商店或任何消費字眼（例如「幫人畀元氣壽司」的「食／壽司」），絕不可套用 food 等消費分類——使用者只是「幫人畀錢」，並非自己消費。商戶／地點（如「元氣壽司」）填入 merchant，note 寫「代墊」。\n' +
+      '  【代墊優先】只要句中出現「幫…畀／幫住畀／幫佢畀／幫人畀／幫我墊／代墊／墊支／墊住／出住先」等「我代別人付款」語意，該筆一律 categoryId 用 loan_out（lend）。此時即使句中也出現餐廳、商店或任何消費字眼（例如「幫人畀元氣壽司」的「食／壽司」），絕不可套用 food 等消費分類——使用者只是「幫人畀錢」，並非自己消費。商戶／地點（如「元氣壽司」）填入 merchant，note 寫「代墊」。但若句中同時出現「一齊食／一齊用」同「平分／AA／一人一半／各 X 元」等共同分擔字眼（代表我本身都有份），應改用上面【平分／AA】規則拆成「我的 expense + 對方 lend」兩筆，切勿整筆當作代墊。\n' +
       '  - 同一句可能同時含「我幫人代墊 X」與「佢還我 Y」：請拆成兩筆，一筆 lend（loan_out）、一筆 collect（loan_in），不可相加或互相抵銷。\n' +
       '【direction 欄位】每筆都要填，代表這筆錢的性質（使用者會據此一鍵歸類，務必準確）：\n' +
       '  - expense：我自己的一般消費（食飯、搭車、購物、繳費等），錢由我付出且非借貸。\n' +

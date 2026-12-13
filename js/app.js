@@ -795,7 +795,7 @@ function openSettings() {
           toast('❌ 備份內容不完整（缺少帳本）'); return;
         }
         // 結構正規化：缺少或型別錯誤的集合補成空值，避免還原後呼叫端拋錯
-        ['accounts', 'transactions', 'staging', 'goals', 'groups', 'groupEntries',
+        ['accounts', 'transactions', 'transfers', 'staging', 'goals', 'groups', 'groupEntries',
           '_trash', '_customCats', '_removedCats', '_people'].forEach(k => {
           if (!Array.isArray(parsed[k])) parsed[k] = [];
         });
@@ -834,7 +834,12 @@ function openSettings() {
       });
       if (!ok) return;
       App.store.resetToEmpty(); App.ui.closeModal();
-      App.topbar.renderAll(); App.router.render(); toast('已清空本機資料');
+      // 已登入時，清空後立即自雲端重新載入，呼應對話框「雲端資料不受影響」
+      // （reset 不會回寫雲端，見 core/sync.js）
+      const signedIn = App.sync && App.sync.isSignedIn && App.sync.isSignedIn();
+      if (signedIn) { try { await App.sync.reload(); } catch (e) {} }
+      App.topbar.renderAll(); App.router.render();
+      toast(signedIn ? '已清空本機資料，並自雲端重新載入' : '已清空本機資料');
     });
   });
 }

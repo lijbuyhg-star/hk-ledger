@@ -99,6 +99,9 @@ App.views.staging = {
       const cardEl = e.target.closest('.stg-card'); if (!cardEl) return;
       const id = cardEl.dataset.id;
       if (e.target.closest('.stg-post-one')) {
+        const it = S.get().staging.find(s => s.id === id);
+        if (!it) return;
+        if (!it.accountId) return toast('請先為此筆選擇「扣款帳戶」再入帳');
         const ok = await App.ui.confirm({
           title: '確認入帳', okText: '確認入帳',
           message: '確定將此筆入帳？\n確認後會扣除對應帳戶餘額，並寫入正式交易。',
@@ -122,6 +125,8 @@ App.views.staging = {
     if (bPost) bPost.addEventListener('click', async () => {
       const ids = Array.from(selected);
       if (!ids.length) return toast('請先勾選要入帳的項目');
+      const missing = ids.filter(id => { const it = S.get().staging.find(s => s.id === id); return !it || !it.accountId; }).length;
+      if (missing) return toast('有 ' + missing + ' 筆尚未選擇「扣款帳戶」，請先補上再入帳');
       const ok = await App.ui.confirm({
         title: '確認入帳', okText: '確認入帳',
         message: `確認將 ${ids.length} 筆項目入帳？\n將扣除對應帳戶餘額並寫入正式交易。`,
@@ -216,7 +221,9 @@ function card(it) {
 }
 
 function allAccountOptions(accounts, selectedId) {
-  return accounts.map(a =>
+  if (!accounts.length) return '<option value="">（尚無帳戶，請先到「帳戶與預算」新增）</option>';
+  const placeholder = `<option value="" ${selectedId ? '' : 'selected'} disabled>請選擇扣款帳戶</option>`;
+  return placeholder + accounts.map(a =>
     `<option value="${a.id}" ${a.id === selectedId ? 'selected' : ''}>${esc(a.name)} (${a.currency})</option>`).join('');
 }
 

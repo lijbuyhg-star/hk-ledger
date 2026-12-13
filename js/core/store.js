@@ -33,7 +33,7 @@ App.store = (function () {
     const led = { id: ledId, name: '我的帳本', icon: '📒', type: 'daily', baseCurrency: 'HKD' };
     return {
       ledgers: [led],
-      accounts: [], transactions: [], staging: [],
+      accounts: [], transactions: [], staging: [], transfers: [],
       budgets: { [ledId]: { total: 0, categories: {} } },
       goals: [], groups: [], groupEntries: [],
       activeLedgerId: ledId,
@@ -56,6 +56,7 @@ App.store = (function () {
       if (!Array.isArray(state._customCats)) state._customCats = [];   // 向後相容：舊資料沒有自訂分類
       if (!Array.isArray(state._removedCats)) state._removedCats = []; // 向後相容：已刪除的預設分類
       if (!Array.isArray(state._people)) state._people = [];           // 向後相容：人物名單
+      if (!Array.isArray(state.transfers)) state.transfers = [];       // 向後相容：帳戶轉帳
     } else {
       state = emptyState();
     }
@@ -66,12 +67,17 @@ App.store = (function () {
   /** 以雲端資料整體取代本機狀態（供 sync.js 使用） */
   function replaceState(next) {
     if (!next || !next.ledgers || !next.ledgers.length) return;
+    const prev = state || emptyState();
     state = Object.assign(emptyState(), next);
     state._meta = { version: VERSION, createdAt: (state._meta && state._meta.createdAt) || new Date().toISOString() };
     if (!state.ledgers.some(l => l.id === state.activeLedgerId)) state.activeLedgerId = state.ledgers[0].id;
-    if (!Array.isArray(state._customCats)) state._customCats = [];
-    if (!Array.isArray(state._removedCats)) state._removedCats = [];
-    if (!Array.isArray(state._people)) state._people = [];
+    // 本機專屬欄位（垃圾桶 / 人物名單 / 自訂分類）：若雲端未提供，沿用目前本機資料，
+    // 避免每次同步 / 登入 / 重載都被空值覆蓋而遺失。
+    if (!Array.isArray(state._trash)) state._trash = Array.isArray(prev._trash) ? prev._trash : [];
+    if (!Array.isArray(state._customCats)) state._customCats = Array.isArray(prev._customCats) ? prev._customCats : [];
+    if (!Array.isArray(state._removedCats)) state._removedCats = Array.isArray(prev._removedCats) ? prev._removedCats : [];
+    if (!Array.isArray(state._people)) state._people = Array.isArray(prev._people) ? prev._people : [];
+    if (!Array.isArray(state.transfers)) state.transfers = [];
     App.data.rebuild(state._customCats, state._removedCats);
     notify('sync');
   }
@@ -290,7 +296,7 @@ App.store = (function () {
     acct.balance = Math.round((acct.balance + App.currency.fromHKD(delta, acct.currency)) * 100) / 100;
   }
 
-  /** 某帳戶所有正式交易的淨變動（換算為該帳戶幣別）*/
+  /** 某帳戶所有正式交易 + 轉帳的淨變動（換算為該帳戶幣別）*/
   function txNetOfAccount(acct) {
     let net = 0;
     state.transactions.forEach(t => {
@@ -299,7 +305,60 @@ App.store = (function () {
       const delta = t.type === 'income' ? amt : -amt;
       net += App.currency.fromHKD(delta, acct.currency);
     });
+    (state.transfers || []).forEach(tr => {
+      if (tr.fromAccountId === acct.id || tr.toAccountId === acct.id) {
+        net += transferNetOf(tr, acct);
+      }
+    });
     return Math.round(net * 100) / 100;
+  }
+
+  // ── 變更：帳戶轉帳（在兩個帳戶之間移動資金，不計入收入／支出）──
+  /** 轉帳的港幣價值 */
+  function transferHKD(tr) {
+    return tr.amountHKD != null ? tr.amountHKD : App.currency.toHKD(tr.amount, tr.currency);
+  }
+  /** 該筆轉帳對某帳戶的淨影響（帳戶幣別）：轉出為負、轉入為正 */
+  function transferNetOf(tr, acct) {
+    const amt = transferHKD(tr);
+    let v = 0;
+    if (tr.fromAccountId === acct.id) v -= App.currency.fromHKD(amt, acct.currency);
+    if (tr.toAccountId === acct.id) v += App.currency.fromHKD(amt, acct.currency);
+    return v;
+  }
+  /** 依轉帳套用（sign=1）或反向沖銷（sign=-1）兩端帳戶餘額 */
+  function applyTransferBalance(tr, sign) {
+    const s = sign || 1;
+    const from = accountById(tr.fromAccountId);
+    const to = accountById(tr.toAccountId);
+    if (from) from.balance = Math.round((from.balance + transferNetOf(tr, from) * s) * 100) / 100;
+    if (to) to.balance = Math.round((to.balance + transferNetOf(tr, to) * s) * 100) / 100;
+  }
+  /** 某帳本的所有轉帳（最近日期在前）*/
+  function transfersOf(ledgerId) {
+    const id = ledgerId || state.activeLedgerId;
+    return (state.transfers || [])
+      .filter(tr => tr.ledgerId === id)
+      .slice()
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  }
+  /** 新增一筆帳戶轉帳，並同步兩端帳戶餘額 */
+  function addTransfer(tr) {
+    tr.id = tr.id || newId();
+    tr.ledgerId = tr.ledgerId || state.activeLedgerId;
+    tr.date = tr.date || App.fmt.date(new Date());
+    tr.amountHKD = tr.amountHKD != null ? tr.amountHKD : App.currency.toHKD(tr.amount, tr.currency);
+    state.transfers.push(tr);
+    applyTransferBalance(tr, 1);
+    notify('transfer'); return tr.id;
+  }
+  /** 刪除轉帳並反向沖銷兩端餘額 */
+  function deleteTransfer(id) {
+    const tr = (state.transfers || []).find(x => x.id === id);
+    if (!tr) return false;
+    state.transfers = state.transfers.filter(x => x.id !== id);
+    applyTransferBalance(tr, -1);
+    notify('transfer'); return true;
   }
 
   /** 確認入帳：建立正式交易並套用帳戶餘額 */
@@ -558,6 +617,7 @@ App.store = (function () {
     stagingOf, accountHKD, netAssetsHKD, monthTotals, periodTotals, categorySpend, merchantRank, groupFlows, repaymentIncome,
     setActiveLedger, setDisplayCurrency, addLedger,
     addAccount, updateAccount, deleteAccount, recalcBalances,
+    transfersOf, addTransfer, deleteTransfer,
     addStaging, updateStaging, removeStaging, postStaging, postAllStaging,
     addTransaction, deleteTransaction, deleteTransactions,
     trashOf, restoreTrash, purgeTrash, clearTrash,

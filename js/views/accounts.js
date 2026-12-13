@@ -26,6 +26,7 @@ App.views.accounts = {
     const budget = S.budgetOf(led.id);
     const spend = S.categorySpend(led.id, month);
     const goals = S.goalsOf(led.id);
+    const transfers = S.transfersOf(led.id);
 
     // 依分組聚合
     const groups = {};
@@ -48,6 +49,7 @@ App.views.accounts = {
         <div class="card">
           <div class="flex between mb"><h3 style="margin:0">帳戶總覽</h3>
             <div class="flex wrap" style="gap:6px">
+              <button class="btn sm primary btnTransfer" id="btnTransfer">↔ 轉帳</button>
               <button class="btn sm ghost" id="btnRecalc">重算餘額</button>
               <button class="btn sm" id="btnAddAcct">＋ 新增帳戶</button>
             </div></div>
@@ -73,6 +75,13 @@ App.views.accounts = {
       </div>
 
       <div class="card mt">
+        <div class="flex between mb"><h3 style="margin:0">🔄 帳戶轉帳紀錄</h3>
+          <button class="btn sm btnTransfer" id="btnTransfer2">↔ 新增轉帳</button></div>
+        <div class="muted tiny mb">帳戶之間的資金移動，<b>不計入收入／支出</b>，也不影響總淨資產。</div>
+        ${transfers.length ? transfers.map(transferRow).join('') : '<div class="notice">尚無轉帳紀錄</div>'}
+      </div>
+
+      <div class="card mt">
         <div class="flex between mb"><h3 style="margin:0">🛟 存錢目標</h3>
           <button class="btn sm" id="btnAddGoal">＋ 新增目標</button></div>
         ${goals.length ? `<div class="grid cols-4">${goals.map(acctGoalCard).join('')}</div>` : '<div class="notice">尚無存錢目標</div>'}
@@ -83,6 +92,17 @@ App.views.accounts = {
 
   _bind(root) {
     const S = App.store;
+    // 帳戶轉帳：開啟轉帳表單；轉帳紀錄可左滑刪除（刪除時對稱沖銷兩端餘額）
+    root.querySelectorAll('.btnTransfer').forEach(b => b.addEventListener('click', () => openTransferModal()));
+    root.querySelectorAll('.transfer-swipe .swipe-del').forEach(btn => btn.addEventListener('click', async (e) => {
+      const id = e.target.closest('[data-id]').dataset.id;
+      const ok = await App.ui.confirm({
+        title: '刪除轉帳', okText: '確定刪除', danger: true,
+        message: '刪除後會把金額加回轉出帳戶，並從轉入帳戶扣回。',
+      });
+      if (!ok) return;
+      S.deleteTransfer(id); toast('已刪除轉帳');
+    }));
     root.querySelector('#budgetTotal').addEventListener('change', (e) => {
       S.setBudgetTotal(S.get().activeLedgerId, e.target.value); toast('已更新總預算');
     });
@@ -311,6 +331,78 @@ function accountCard(a) {
       </div>
     </div>
   </div>`;
+}
+
+// ── 帳戶轉帳 ─────────────────────────────────────────────
+/** 單筆轉帳列（可左滑刪除）*/
+function transferRow(tr) {
+  const fmt = App.fmt, S = App.store;
+  const from = S.accountById(tr.fromAccountId);
+  const to = S.accountById(tr.toAccountId);
+  const isForeign = (tr.currency || 'HKD') !== 'HKD';
+  return `<div class="swipe transfer-swipe" data-id="${tr.id}">
+    <button class="swipe-del" data-id="${tr.id}" aria-label="刪除">刪除</button>
+    <div class="swipe-inner acct">
+      <div>
+        <div class="name">${esc(from ? from.name : '已刪除帳戶')} <span class="muted">→</span> ${esc(to ? to.name : '已刪除帳戶')}</div>
+        <div class="meta">${esc(tr.date || '')}${tr.note ? ' · ' + esc(tr.note) : ''}</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-weight:800">${fmt.money(tr.amount, tr.currency || 'HKD')}</div>
+        ${isForeign ? `<div class="tiny muted">≈ ${fmt.hkd(tr.amountHKD)}</div>` : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+/** 開啟「帳戶轉帳」表單：於兩個帳戶之間移動資金（不計入收入／支出）*/
+function openTransferModal() {
+  const S = App.store;
+  const accounts = S.accountsOf(S.get().activeLedgerId);
+  if (accounts.length < 2) return toast('轉帳需要最少兩個帳戶，請先新增');
+  const opts = (sel) => accounts.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} (${a.currency} · ${App.fmt.hkd(S.accountHKD(a))})</option>`).join('');
+  App.ui.openModal('↔ 帳戶轉帳', `
+    <div class="notice mb">在兩個帳戶之間移動資金，<b>不計入收入／支出</b>，總淨資產不變。跨幣別時以即時匯率折算。</div>
+    <div class="row">
+      <div class="field"><label>轉出帳戶</label><select id="trFrom">${opts(accounts[0].id)}</select></div>
+      <div class="field"><label>轉入帳戶</label><select id="trTo">${opts(accounts[1].id)}</select></div>
+    </div>
+    <div class="row">
+      <div class="field"><label>金額</label><input type="number" step="0.01" id="trAmount" placeholder="0.00" /></div>
+      <div class="field"><label>幣別</label><select id="trCurrency">${['HKD', 'JPY', 'USD', 'CNY'].map(c => `<option>${c}</option>`).join('')}</select></div>
+      <div class="field"><label>日期</label><input id="trDate" data-cal readonly value="${App.fmt.date(new Date())}" placeholder="點擊選擇日期" /></div>
+    </div>
+    <div class="field"><label>備註</label><input id="trNote" placeholder="（可選）" /></div>
+    <button class="btn primary" id="trSave">確認轉帳</button>`, (body) => {
+    const fromSel = body.querySelector('#trFrom');
+    const toSel = body.querySelector('#trTo');
+    const curSel = body.querySelector('#trCurrency');
+    // 依轉出帳戶幣別預設轉帳幣別；同一帳戶被兩端選中時自動避開
+    const syncFrom = () => {
+      const a = S.accountById(fromSel.value);
+      if (a) curSel.value = a.currency;
+      if (toSel.value === fromSel.value) {
+        const other = accounts.find(x => x.id !== fromSel.value);
+        if (other) toSel.value = other.id;
+      }
+    };
+    fromSel.addEventListener('change', syncFrom);
+    syncFrom();
+    body.querySelector('#trSave').addEventListener('click', () => {
+      const fromAccountId = fromSel.value;
+      const toAccountId = toSel.value;
+      const amount = parseFloat(body.querySelector('#trAmount').value);
+      if (fromAccountId === toAccountId) return toast('轉出與轉入帳戶不可相同');
+      if (!amount || amount <= 0) return toast('請輸入有效金額');
+      S.addTransfer({
+        fromAccountId, toAccountId, amount,
+        currency: curSel.value,
+        date: body.querySelector('#trDate').value || App.fmt.date(new Date()),
+        note: body.querySelector('#trNote').value.trim(),
+      });
+      App.ui.closeModal(); toast('✅ 已完成轉帳');
+    });
+  });
 }
 
 function categoryBudgetRows(budget, spend) {

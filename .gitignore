@@ -25,3 +25,6 @@ __pycache__/
 
 # ── Supabase 本機 ─────────────────────────
 .supabase/
+
+# ── Trae 產物 ─────────────────────────────
+.trae-html-share-packages/
