@@ -271,8 +271,10 @@ App.router = (function () {
     document.body.classList.remove('has-pickbar');   // 離開頁面時還原 FAB
     render();
     const view = document.getElementById('view');
-    if (view) { view.classList.remove('view-enter'); void view.offsetWidth; view.classList.add('view-enter'); }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (view) {
+      view.classList.remove('view-enter'); void view.offsetWidth; view.classList.add('view-enter');
+      view.scrollTo({ top: 0, behavior: 'smooth' });   // #view 才是捲動區域（非 window）
+    }
   }
 
   function render() {

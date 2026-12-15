@@ -27,23 +27,28 @@ body {
   background: radial-gradient(1200px 600px at 80% -10%, #1b2a52 0%, var(--bg) 60%);
   color: var(--txt);
   font-family: "PingFang HK", "Noto Sans HK", "Microsoft JhengHei", "Segoe UI", system-ui, sans-serif;
-  min-height: 100vh;
+  /* App 外殼：直向 flex。頂欄與底部導航為固定大小的 flex 項目，
+   * 主內容 (#view) 自行捲動。全程不用 position:fixed / sticky 擺放底部列，
+   * 徹底避開 iOS（尤其主畫面 PWA）捲動時底部導航閃爍的問題。 */
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 
 a { color: var(--accent); }
 
-/* ── 頂部固定欄 ─────────────────────────────────────────── */
+/* ── 頂欄（flex 項目，永遠留在頂部，不需 sticky）─────────── */
 .appbar {
-  position: sticky; top: 0; z-index: 40;
+  flex: 0 0 auto; order: 0; z-index: 40;
   background: rgba(11, 16, 32, .97);
   border-bottom: 1px solid var(--line);
   box-shadow: 0 6px 24px rgba(0, 0, 0, .28);
 }
 /* 注意：切勿在 .appbar / .topbar / .nav 使用 backdrop-filter（毛玻璃）——
- * (1) backdrop-filter 會成為 position:fixed 子元素的 containing block，
- *     令底部固定導航被「困」在頂欄內而無法固定於畫面底部；
- * (2) iOS（尤其從主畫面開啟的 PWA）在捲動時會不停重繪這個毛玻璃層，
- *     造成固定列閃動、數字殘影。改用接近不透明的純色底。 */
+ * backdrop-filter 會建立新的 containing block，並令 iOS 捲動時不停重繪而閃動。 */
 .topbar {
   padding: 10px 18px;
   display: flex; flex-wrap: wrap; gap: 12px 14px; align-items: center;
@@ -66,8 +71,9 @@ a { color: var(--accent); }
 .kpi .val.red { color: var(--red); }
 .kpi .val.accent { color: var(--accent); }
 
-/* ── 導航分頁（可左右滑動）──────────────────────────────── */
+/* ── 導航分頁（可左右滑動；桌機置頂、手機置底）──────────── */
 .nav {
+  flex: 0 0 auto; order: 2;             /* 手機：排在主內容之後（畫面底部）*/
   display: flex; gap: 4px; padding: 6px 18px 0;
   flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
   -webkit-overflow-scrolling: touch; scrollbar-width: none;
@@ -88,7 +94,19 @@ a { color: var(--accent); }
 .nav .badge-count { background: var(--orange); color: #111; border-radius: 10px; padding: 0 6px; font-size: .7rem; margin-left: 6px; font-weight: 700; }
 
 /* ── 版面 ──────────────────────────────────────────────── */
-main { padding: 18px; max-width: 1400px; margin: 0 auto; }
+/* #view 是唯一的捲動區域：填滿頂欄與底部導航之間的空間。
+ * 注意：切勿對 main 加 transform（會令內部 position:fixed 元素失去視窗定位）。*/
+main {
+  flex: 1 1 auto; min-height: 0; order: 1;
+  width: 100%; max-width: 1400px; margin: 0 auto;
+  padding: 18px;
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+/* 桌機：導航列移回頂欄下方（手機維持置底）*/
+@media (min-width: 721px) {
+  .nav { order: 1; }
+  main { order: 2; }
+}
 .grid { display: grid; gap: 16px; }
 .grid.cols-2 { grid-template-columns: repeat(2, 1fr); }
 .grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
@@ -292,6 +310,7 @@ input[type="number"] { -moz-appearance: textfield; }
 
 /* ── 未登入時隱藏主介面，避免資料閃現 ──────────────────── */
 body.auth-locked .appbar,
+body.auth-locked .nav,
 body.auth-locked #view { display: none !important; }
 
 /* ── iOS 安全區 ────────────────────────────────────────── */
@@ -342,9 +361,10 @@ body.auth-locked #view { display: none !important; }
 
 @media (max-width: 720px) {
   :root { --navh: 68px; }
-  body { padding-bottom: calc(var(--navh) + env(safe-area-inset-bottom)); }
+  /* 底部導航改為 flex 佈局中的靜態項目（不再 position:fixed），
+   * 由 body 的直向 flex 排到最底，徹底消除 iOS 捲動閃爍。*/
   .nav {
-    position: fixed; left: 0; right: 0; bottom: 0; z-index: 45;
+    order: 2;
     padding: 6px 4px calc(4px + env(safe-area-inset-bottom));
     background: rgba(9, 13, 26, .99);
     border-top: 1px solid var(--line);
@@ -352,9 +372,6 @@ body.auth-locked #view { display: none !important; }
     gap: 4px; flex-wrap: nowrap; justify-content: flex-start;
     overflow-x: auto; overflow-y: hidden;
     -webkit-overflow-scrolling: touch; scrollbar-width: none;
-    /* 建立獨立合成層，避免 iOS 捲動時固定列閃動 / 數字殘影 */
-    transform: translateZ(0);
-    -webkit-backface-visibility: hidden; backface-visibility: hidden;
   }
   .nav::-webkit-scrollbar { display: none; }
   .nav button {
@@ -643,15 +660,11 @@ body.auth-locked .fab { display: none !important; }
 /* ════════════════════════════════════════════════════════════
  * iPhone 16（393×852）及同級窄身電話：UI 微調
  * ════════════════════════════════════════════════════════════ */
-html { -webkit-text-size-adjust: 100%; }
-body { overflow-x: hidden; -webkit-tap-highlight-color: transparent; }
-/* 現代瀏覽器改用 overflow: clip：不會建立捲動容器，避免 iOS 上
- * sticky 頂欄 / fixed 底部列在捲動時抖動、閃爍（iPhone 16 已支援）。 */
-@supports (overflow: clip) { body { overflow-x: clip; } }
+html { -webkit-text-size-adjust: 100%; height: 100%; }
 
 @media (max-width: 430px) {
-  /* 內容預留底部導航 + 安全區高度，避免被遮擋 */
-  body { padding-bottom: calc(var(--navh) + env(safe-area-inset-bottom) + 8px); }
+  /* 底部導航已改為 flex 佈局中的靜態項目，內容不會再被遮擋，
+   * 只需保留少量底部留白即可。*/
   main { padding: 12px 11px calc(16px + env(safe-area-inset-bottom)); }
 
   /* 頂欄更緊湊：省去不必要的標籤 */
