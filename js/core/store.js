@@ -400,6 +400,22 @@ App.store = (function () {
     applyBalance(t, 1);
     notify('transaction'); return t.id;
   }
+  /** 編輯既有交易：先以舊資料反向沖銷帳戶餘額，套用新欄位後再重新套用，
+   *  確保帳戶餘額與交易始終對稱（即使改了金額、幣別、類型或帳戶）。 */
+  function updateTransaction(id, patch) {
+    const t = state.transactions.find(x => x.id === id);
+    if (!t) return false;
+    const before = Object.assign({}, t);
+    applyBalance(before, -1);                 // 以舊資料沖銷舊帳戶的影響
+    Object.assign(t, patch);
+    if (patch.amount != null || patch.currency != null) {
+      t.amountHKD = App.currency.toHKD(t.amount, t.currency);
+    }
+    if (patch.categoryId) t.type = App.data.getCategory(t.categoryId).type;
+    applyBalance(t, 1);                        // 以新資料套用到（可能已變更的）帳戶
+    notify('transaction'); return true;
+  }
+
   // ── 垃圾桶：交易改為「軟刪除」，誤刪可還原 ─────────────────
   const TRASH_MAX = 100;
 
@@ -625,7 +641,7 @@ App.store = (function () {
     addAccount, updateAccount, deleteAccount, recalcBalances,
     transfersOf, addTransfer, deleteTransfer,
     addStaging, updateStaging, removeStaging, postStaging, postAllStaging,
-    addTransaction, deleteTransaction, deleteTransactions,
+    addTransaction, deleteTransaction, deleteTransactions, updateTransaction,
     trashOf, restoreTrash, purgeTrash, clearTrash,
     customCategories, addCustomCategory, updateCustomCategory, deleteCustomCategory,
     removedCategories, removeBuiltinCategory, restoreBuiltinCategory,

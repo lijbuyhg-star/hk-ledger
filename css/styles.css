@@ -463,13 +463,16 @@ body.has-pickbar .fab { display: none; }
 
 /* ── 帳戶卡（新增/刪除、左滑刪除）──────────────────────── */
 .acct .acct-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 6px; }
-.swipe.acct-swipe { margin-bottom: 8px; background: var(--red); }
+/* 注意：滑動容器不可用紅色底。快速捲動時 iOS 偶爾會來不及繪製 .swipe-inner 圖層，
+ * 若底層是紅色（或紅色刪除鈕常駐），該層露出時就會一瞬間閃出紅色刪除鈕外觀。
+ * 故此處底色改為透明，紅色一律只在「已滑開 / 拖曳中」由 .swipe-del 顯示。 */
+.swipe.acct-swipe { margin-bottom: 8px; background: transparent; }
 .swipe.acct-swipe .acct { margin-bottom: 0; }
 .swipe.acct-swipe .swipe-inner { width: 100%; }
 
 /* ── 群組墊支 / 還款明細（卡片式）──────────────────────── */
 .grp-list { display: grid; gap: 8px; }
-.grp-swipe { background: var(--red); animation: cardIn .28s var(--ease) both; }
+.grp-swipe { background: transparent; animation: cardIn .28s var(--ease) both; }
 .grp-entry {
   display: flex; align-items: center; gap: 10px; cursor: pointer;
   padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent);
@@ -498,7 +501,10 @@ body.has-pickbar .fab { display: none; }
   font-size: .88rem; font-weight: 700; letter-spacing: .5px;
   align-items: center; justify-content: center;
   display: flex;                    /* 平時藏於 .swipe-inner 之後，滑開即露出 */
+  opacity: 0; pointer-events: none; /* 平時完全隱形，避免快速捲動時一瞬間閃出紅色 */
+  transition: opacity .15s var(--ease);
 }
+.swipe.swiped .swipe-del, .swipe.dragging .swipe-del { opacity: 1; pointer-events: auto; }
 .swipe-del:active { background: #b91c1c; }
 .swipe-inner {
   position: relative; z-index: 1;
@@ -511,7 +517,7 @@ body.has-pickbar .fab { display: none; }
 .swipe.swiped .swipe-inner { transform: translateX(-92px); }
 
 .txn-list { display: grid; gap: 8px; }
-.txn { position: relative; overflow: hidden; border-radius: 12px; background: var(--red); }
+.txn { position: relative; overflow: hidden; border-radius: 12px; background: transparent; }
 .txn .swipe-inner {
   padding: 11px 12px;
   background: linear-gradient(180deg, var(--panel), var(--bg-2));
@@ -531,6 +537,13 @@ body.has-pickbar .fab { display: none; }
   padding: 8px 6px; border-radius: 8px;
 }
 .txn-x:hover { color: var(--red); background: rgba(239, 68, 68, .12); }
+/* 編輯鈕：交易列固定顯示，點擊開啟完整編輯表單 */
+.txn-edit {
+  flex: 0 0 auto; background: transparent; border: none; cursor: pointer;
+  color: var(--txt-dim); font-size: 1.05rem; line-height: 1;
+  padding: 8px 6px; border-radius: 8px;
+}
+.txn-edit:hover { color: var(--accent); background: rgba(56, 189, 248, .12); }
 
 /* 刪除一律改以「向左滑動」觸發，平時不顯示右側 🗑 按鈕 */
 .txn-x, .grp-x { display: none; }

@@ -157,8 +157,9 @@ App.ui = (function () {
         if (dir === null) {
           if (Math.abs(mx) < 6 && Math.abs(my) < 6) return;
           dir = Math.abs(mx) > Math.abs(my) ? 'h' : 'v';
+          if (dir === 'h') el.classList.add('dragging');   // 確認是水平拖曳後才顯示紅色刪除鈕，避免待機時閃紅
         }
-        if (dir === 'v') { active = false; inner.style.transition = ''; inner.style.transform = ''; return; }
+        if (dir === 'v') { active = false; el.classList.remove('dragging'); inner.style.transition = ''; inner.style.transform = ''; return; }
         if (e && e.cancelable) e.preventDefault();
         dx = (el.classList.contains('swiped') ? -SWIPE_OPEN : 0) + mx;
         if (dx > 0) dx = 0;
@@ -168,6 +169,7 @@ App.ui = (function () {
       const end = () => {
         if (!active) return;
         active = false;
+        el.classList.remove('dragging');
         inner.style.transition = '';
         inner.style.transform = '';
         if (dx < -SWIPE_OPEN / 2) { closeOthers(); setOpen(true); }
@@ -571,6 +573,77 @@ function openCategoryEditor(id) {
   });
 }
 App.ui.openCategoryManager = openCategoryManager;
+
+/* ── 編輯交易（交易明細 / 總覽近期交易共用）──────────────────
+ * 表單涵蓋手動表單的所有輸入項：日期、商戶、帳戶、金額、幣別、分類、借貸對象、備註。 */
+function openTxEditor(id) {
+  const S = App.store, D = App.data, C = App.currency;
+  const t = S.get().transactions.find(x => x.id === id);
+  if (!t) { toast('找不到此交易'); return; }
+
+  const accounts = S.get().accounts.filter(a => a.ledgerId === t.ledgerId);
+  const acctOpts = accounts.map(a => `<option value="${a.id}" ${a.id === t.accountId ? 'selected' : ''}>${esc(a.name)} (${a.currency})</option>`).join('')
+    || '<option value="">（尚無帳戶）</option>';
+
+  const curList = (C && C.list) ? C.list().slice() : ['HKD', 'JPY', 'USD', 'CNY'];
+  if (curList.indexOf(t.currency) < 0) curList.unshift(t.currency);
+  const curOpts = curList.map(c => `<option value="${c}" ${c === t.currency ? 'selected' : ''}>${c}</option>`).join('');
+
+  const catOpt = (c) => `<option value="${c.id}" ${c.id === t.categoryId ? 'selected' : ''}>${esc(c.icon)} ${c.parentId ? '↳ ' : ''}${esc(c.name)}</option>`;
+  const catOpts = `<optgroup label="💸 支出">${D.listFor('expense').map(catOpt).join('')}</optgroup>
+    <optgroup label="💰 收入">${D.listFor('income').map(catOpt).join('')}</optgroup>`;
+
+  const isLoanCat = (cid) => cid === 'loan_out' || cid === 'loan_in';
+
+  App.ui.openModal('✏️ 編輯交易', `
+    <div class="row">
+      <div class="field"><label>日期（點擊由日曆選擇）</label><input id="teDate" data-cal readonly value="${esc(t.date)}" placeholder="點擊選擇日期" /></div>
+      <div class="field"><label>商戶 / 說明</label><input id="teMerchant" value="${esc(t.merchant)}" placeholder="例：大家樂" /></div>
+    </div>
+    <div class="row">
+      <div class="field"><label>帳戶</label><select id="teAccount">${acctOpts}</select></div>
+      <div class="field"><label>金額</label><input type="number" step="0.01" id="teAmount" value="${t.amount}" /></div>
+      <div class="field"><label>幣別</label><select id="teCurrency">${curOpts}</select></div>
+    </div>
+    <div class="field"><label>分類</label><select id="teCategory">${catOpts}</select></div>
+    <div class="row">
+      <div class="field hidden" id="teLenderWrap"><label>借出 / 借入對象 <span class="muted tiny">（僅借貸分類適用）</span></label><input id="teLender" value="${esc(isLoanCat(t.categoryId) ? t.merchant : '')}" placeholder="例：阿明 / 陳太" /></div>
+      <div class="field"><label>備註</label><input id="teNote" value="${esc(t.note || '')}" placeholder="（可選）" /></div>
+    </div>
+    <div class="notice">儲存後會更新此交易並自動調整帳戶餘額，不會另建新紀錄。</div>
+    <div class="flex between mt">
+      <button class="btn ghost" id="teCancel">取消</button>
+      <button class="btn primary" id="teSave">儲存變更</button>
+    </div>`, (body) => {
+    const $ = (s) => body.querySelector(s);
+    const syncLoan = () => $('#teLenderWrap').classList.toggle('hidden', !isLoanCat($('#teCategory').value));
+    $('#teCategory').addEventListener('change', syncLoan);
+    syncLoan();
+    $('#teCancel').addEventListener('click', () => App.ui.closeModal());
+    $('#teSave').addEventListener('click', () => {
+      const accountId = $('#teAccount').value;
+      const categoryId = $('#teCategory').value;
+      const amount = parseFloat($('#teAmount').value);
+      if (!accountId) return toast('請選擇帳戶');
+      if (!amount || amount <= 0) return toast('請輸入有效金額');
+      const currency = $('#teCurrency').value || 'HKD';
+      const type = D.getCategory(categoryId).type;
+      const isLoan = isLoanCat(categoryId);
+      const lender = $('#teLender').value.trim();
+      const merchantField = $('#teMerchant').value.trim();
+      // 借貸分類：以「借出/借入對象」作為商戶（人物），與手動表單一致
+      const merchant = (isLoan && lender) ? lender : (merchantField || (type === 'income' ? '收入' : '手動支出'));
+      S.updateTransaction(id, {
+        accountId, categoryId, amount, currency, merchant, type,
+        date: $('#teDate').value || App.fmt.date(new Date()),
+        note: $('#teNote').value.trim(),
+      });
+      App.ui.closeModal();
+      toast('✅ 已更新交易');
+    });
+  });
+}
+App.ui.openTxEditor = openTxEditor;
 
 /* ── 分享結算連結（base64url 編碼，唯讀檢視）──────────────── */
 App.share = {

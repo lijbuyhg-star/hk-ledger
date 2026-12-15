@@ -152,6 +152,7 @@ App.views.dashboard = {
                 <span class="muted tiny">${fmt.dateCn(t.date)}</span>
               </div>
             </div>
+            <button class="txn-edit" data-id="${t.id}" aria-label="編輯" title="編輯">✏️</button>
             <button class="txn-x" data-id="${t.id}" aria-label="刪除" title="刪除">🗑</button>
           </div>
         </div>`;
@@ -173,7 +174,7 @@ App.views.dashboard = {
     html += `<div class="card dash-recent">
       <div class="flex between mb"><h3 style="margin:0">🕒 近期動態 <span class="sub">交易 · 群組墊支 · 還款</span></h3>
         <button class="btn sm" id="dashMore">查看全部 →</button></div>
-      <div class="muted tiny mb">📱 交易類向左滑動即可刪除；群組墊支 / 還款可在「💳 借錢清單」查看。</div>
+      <div class="muted tiny mb">📱 交易類點右側 ✏️ 可編輯、向左滑動即可刪除；群組墊支 / 還款可在「💳 借錢清單」查看。</div>
       <div class="txn-list" id="dashRecent">${actHtml}</div>
     </div>`;
 
@@ -200,6 +201,8 @@ App.views.dashboard = {
     App.ui.bindSwipe(root);
     const recentList = root.querySelector('#dashRecent');
     if (recentList) recentList.addEventListener('click', async (e) => {
+      const editBtn = e.target.closest('.txn-edit');
+      if (editBtn) { App.ui.openTxEditor(editBtn.dataset.id); return; }
       const btn = e.target.closest('.swipe-del, .txn-x'); if (!btn) return;
       const t = S.get().transactions.find(x => x.id === btn.dataset.id);
       const ok = await App.ui.confirm({

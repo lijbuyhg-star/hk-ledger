@@ -64,7 +64,7 @@ App.views.reports = {
         </div>
       </div>
       <div class="card">
-        <div class="muted tiny mb">📱 手指向左滑動任一筆即可刪除（刪除後可到「垃圾桶」還原）；或勾選多筆後，按上方「已選」列一次刪除。</div>
+        <div class="muted tiny mb">📱 點每筆右側 ✏️ 可編輯（日期、金額、幣別、分類、帳戶、對象、備註）；手指向左滑動即可刪除（刪除後可到「垃圾桶」還原）；或勾選多筆後，按上方「已選」列一次刪除。</div>
         <div class="pick-float hidden" id="fFloat">
           <span class="tiny" id="fPicked">已選 0 筆</span>
           <button class="btn red" id="fDel">🗑 刪除</button>
@@ -81,8 +81,10 @@ App.views.reports = {
       this._syncFloat(body);
     });
 
-    // 單筆刪除：左滑露出「刪除」鈕 / 桌面 🗑（事件委派）
+    // 單筆編輯 / 刪除：左滑露出「刪除」鈕 / 桌面 🗑（事件委派）
     fBody.addEventListener('click', async (e) => {
+      const editBtn = e.target.closest('.txn-edit');
+      if (editBtn) { App.ui.openTxEditor(editBtn.dataset.id); return; }
       const btn = e.target.closest('.swipe-del, .txn-x'); if (!btn) return;
       const id = btn.dataset.id;
       const t = S.get().transactions.find(x => x.id === id);
@@ -670,6 +672,7 @@ function txnCard(t) {
           ${t.source ? `<span class="badge src">${esc(t.source)}</span>` : ''}
         </div>
       </div>
+      <button class="txn-edit" data-id="${t.id}" aria-label="編輯" title="編輯">✏️</button>
       <button class="txn-x" data-id="${t.id}" aria-label="刪除" title="刪除">🗑</button>
     </div>
   </div>`;
