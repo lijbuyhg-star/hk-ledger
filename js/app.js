@@ -300,11 +300,16 @@ App.topbar = (function () {
       <div class="kpi"><div class="lbl">本月總收入</div><div class="val green">${fmt.hkd(t.income)}</div></div>
       <div class="kpi"><div class="lbl">本月總支出</div><div class="val red">${fmt.hkd(t.expense)}</div></div>
       <div class="kpi"><div class="lbl">淨結餘</div><div class="val ${t.net >= 0 ? 'green' : 'red'}">${fmt.hkd(t.net)}</div></div>`;
-    // 總淨資產固定以 HKD 顯示
-    const netHKD = S.netAssetsHKD();
+    // 淨資產：與上方「本月收入／支出／淨結餘」等指標一致，只計算「當前帳本」，
+    // 才會與「🏦 帳戶與預算」頁列出的帳戶餘額相符。多帳本時於 tooltip 顯示全帳本合計。
+    const netHKD = S.ledgerNetAssetsHKD(led.id);
     const el = document.getElementById('kpiNetAssets');
     el.textContent = fmt.hkd(netHKD);
-    el.title = '全資產折算港幣總淨資產';
+    const allHKD = S.netAssetsHKD();
+    const multi = S.get().ledgers.length > 1;
+    el.title = multi
+      ? `當前帳本所有帳戶折港幣總和（全部帳本合計：${fmt.hkd(allHKD)}）`
+      : '當前帳本所有帳戶折港幣總和';
   }
   function renderAll() { renderLedgerSelect(); renderKPIs(); }
   return { renderLedgerSelect, renderKPIs, renderAll };

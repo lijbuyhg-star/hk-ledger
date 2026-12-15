@@ -119,6 +119,12 @@ App.store = (function () {
     return state.accounts.reduce((sum, a) => sum + accountHKD(a), 0);
   }
 
+  /** 指定帳本之港幣淨資產（該帳本所有帳戶餘額折 HKD）*/
+  function ledgerNetAssetsHKD(ledgerId) {
+    const id = ledgerId || state.activeLedgerId;
+    return state.accounts.filter(a => a.ledgerId === id).reduce((sum, a) => sum + accountHKD(a), 0);
+  }
+
   /** 指定帳本之當前月收支（HKD）*/
   function monthTotals(ledgerId, monthKey) {
     const id = ledgerId || state.activeLedgerId;
@@ -614,7 +620,7 @@ App.store = (function () {
 
   return {
     init: load, get, subscribe, notify, replaceState, newId, isUuid, ledger, ledgerTransactions, accountById, accountsOf,
-    stagingOf, accountHKD, netAssetsHKD, monthTotals, periodTotals, categorySpend, merchantRank, groupFlows, repaymentIncome,
+    stagingOf, accountHKD, netAssetsHKD, ledgerNetAssetsHKD, monthTotals, periodTotals, categorySpend, merchantRank, groupFlows, repaymentIncome,
     setActiveLedger, setDisplayCurrency, addLedger,
     addAccount, updateAccount, deleteAccount, recalcBalances,
     transfersOf, addTransfer, deleteTransfer,
