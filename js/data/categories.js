@@ -88,6 +88,24 @@ App.data.getCategory = function (id) {
   return App.data.categoryMap[id] || { id: id, name: '未分類', icon: '❓', type: 'expense', color: '#94a3b8' };
 };
 
+// ── 借貸動作（借錢清單 / 總覽共用）──────────────────────────────
+// 借貸分類只有 loan_out / loan_in 兩個，無法區分「借出」與「還錢」；
+// 故另以 loanAction 記錄實際動作，讓總覽與借錢清單以一致方式顯示同一筆紀錄。
+App.data.loanActions = {
+  lend:    { label: '借出', icon: '🤝', isIncome: false, desc: '我借錢給對方' },
+  repay:   { label: '還錢', icon: '💸', isIncome: false, desc: '我還錢給對方' },
+  borrow:  { label: '借入', icon: '📥', isIncome: true,  desc: '我向對方借錢' },
+  collect: { label: '收回', icon: '💰', isIncome: true,  desc: '對方還錢給我' },
+};
+/** 是否為借貸分類 */
+App.data.isLoanCat = function (id) { return id === 'loan_out' || id === 'loan_in'; };
+/** 交易的借貸動作；未記錄時依分類推回（loan_in→收回，loan_out→借出）。*/
+App.data.loanActionOf = function (t) {
+  if (!t) return null;
+  return (t.loanAction && App.data.loanActions[t.loanAction]) ? t.loanAction
+    : (t.categoryId === 'loan_in' ? 'collect' : 'lend');
+};
+
 /** 顯示名稱：子分類以「父 › 子」呈現 */
 App.data.displayName = function (id) {
   const c = App.data.getCategory(id);

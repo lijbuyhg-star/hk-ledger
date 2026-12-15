@@ -139,6 +139,12 @@ App.views.dashboard = {
       if (it.kind === 'txn') {
         const t = it.t;
         const c = App.data.getCategory(t.categoryId);
+        // 借貸紀錄：與「借錢清單」一致，顯示動作標籤（借出/還錢/借入/收回），
+        // 而非分類名（借出款項/收回借出），避免兩處顯示不一致。
+        const la = App.data.isLoanCat(t.categoryId) ? App.data.loanActions[App.data.loanActionOf(t)] : null;
+        const chip = la
+          ? `<span class="chip">${esc(la.icon)} ${esc(la.label)}</span>`
+          : `<span class="chip">${esc(c.icon)} ${esc(App.data.displayName(t.categoryId))}</span>`;
         return `<div class="txn swipe" data-id="${t.id}">
           <button class="swipe-del" data-id="${t.id}" aria-label="刪除">刪除</button>
           <div class="swipe-inner">
@@ -148,7 +154,7 @@ App.views.dashboard = {
                 <span class="txn-amt ${t.type === 'income' ? 'pos' : ''}">${t.type === 'income' ? '+' : '-'}${fmt.hkd(t.amountHKD)}</span>
               </div>
               <div class="txn-meta">
-                <span class="chip">${esc(c.icon)} ${esc(App.data.displayName(t.categoryId))}</span>
+                ${chip}
                 <span class="muted tiny">${fmt.dateCn(t.date)}</span>
               </div>
             </div>
@@ -174,7 +180,7 @@ App.views.dashboard = {
     html += `<div class="card dash-recent">
       <div class="flex between mb"><h3 style="margin:0">🕒 近期動態 <span class="sub">交易 · 群組墊支 · 還款</span></h3>
         <button class="btn sm" id="dashMore">查看全部 →</button></div>
-      <div class="muted tiny mb">📱 交易類點右側 ✏️ 可編輯、向左滑動即可刪除；群組墊支 / 還款可在「💳 借錢清單」查看。</div>
+      <div class="muted tiny mb">📱 每筆交易可直接點 ✏️ 編輯、🗑 刪除（亦可向左滑動刪除）；群組墊支 / 還款可在「💳 借錢清單」查看。</div>
       <div class="txn-list" id="dashRecent">${actHtml}</div>
     </div>`;
 

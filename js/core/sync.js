@@ -108,6 +108,8 @@ App.sync = (function () {
     // 否則沿用目前本機資料，避免每次同步 / 登入 / 重載被清空。
     const ls = (r.app_state && typeof r.app_state === 'object') ? r.app_state : null;
     const keepArr = (k) => (ls && Array.isArray(ls[k])) ? ls[k] : (Array.isArray(cur[k]) ? cur[k] : []);
+    const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+    const keepObj = (k) => isObj(ls && ls[k]) ? ls[k] : (isObj(cur[k]) ? cur[k] : {});
     return {
       ledgers, accounts, transactions, transfers, staging, budgets, goals, groups, groupEntries,
       activeLedgerId,
@@ -116,6 +118,8 @@ App.sync = (function () {
       _people: keepArr('_people'),
       _customCats: keepArr('_customCats'),
       _removedCats: keepArr('_removedCats'),
+      _loanActions: keepObj('_loanActions'),
+      _deleted: keepObj('_deleted'),
       _meta: { version: 3, createdAt: new Date().toISOString() },
     };
   }
@@ -131,6 +135,12 @@ App.sync = (function () {
   }
   function mergeState(remote) {
     const local = App.store.get();
+    // 刪除墓碑：合併本機與雲端，任何一筆被刪除的列都不應再被另一邊「合併」回來
+    // （聯集合併無法傳播刪除，故需墓碑過濾）。
+    const deleted = Object.assign({}, remote._deleted || {}, local._deleted || {});
+    const alive = (list) => (list || []).filter(x => x && x.id != null && !deleted[x.id]);
+    // 借貸動作 map：雲端與本機聯集，同 id 以本機為優先
+    const loanActions = Object.assign({}, remote._loanActions || {}, local._loanActions || {});
     const groupIds = new Set();
     (remote.groups || []).forEach(g => groupIds.add(g.id));
     (local.groups || []).forEach(g => groupIds.add(g.id));
@@ -141,15 +151,17 @@ App.sync = (function () {
       return Object.assign({}, lg || rg, { members: mergeList(lg && lg.members, rg && rg.members) });
     });
     return Object.assign({}, remote, {
-      ledgers: mergeList(local.ledgers, remote.ledgers),
-      accounts: mergeList(local.accounts, remote.accounts),
-      transactions: mergeList(local.transactions, remote.transactions),
-      transfers: mergeList(local.transfers, remote.transfers),
-      staging: mergeList(local.staging, remote.staging),
-      goals: mergeList(local.goals, remote.goals),
-      groups,
-      groupEntries: mergeList(local.groupEntries, remote.groupEntries),
+      ledgers: alive(mergeList(local.ledgers, remote.ledgers)),
+      accounts: alive(mergeList(local.accounts, remote.accounts)),
+      transactions: alive(mergeList(local.transactions, remote.transactions)),
+      transfers: alive(mergeList(local.transfers, remote.transfers)),
+      staging: alive(mergeList(local.staging, remote.staging)),
+      goals: alive(mergeList(local.goals, remote.goals)),
+      groups: alive(groups),
+      groupEntries: alive(mergeList(local.groupEntries, remote.groupEntries)),
       budgets: Object.assign({}, remote.budgets || {}, local.budgets || {}),
+      _deleted: deleted,
+      _loanActions: loanActions,
     });
   }
 
@@ -237,6 +249,8 @@ App.sync = (function () {
           _people: s._people || [],
           _customCats: s._customCats || [],
           _removedCats: s._removedCats || [],
+          _loanActions: s._loanActions || {},
+          _deleted: s._deleted || {},
         },
         updated_at: new Date().toISOString(),
       }], 'user_id');

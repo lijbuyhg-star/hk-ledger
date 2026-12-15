@@ -483,6 +483,12 @@ body.has-pickbar .fab { display: none; }
   color: var(--txt-dim); font-size: 1.05rem; line-height: 1; padding: 8px 6px; border-radius: 8px;
 }
 .grp-x:hover { color: var(--red); background: rgba(239, 68, 68, .12); }
+/* 編輯鈕：借貸紀錄固定顯示，點擊開啟編輯表單 */
+.grp-edit {
+  flex: 0 0 auto; background: transparent; border: none; cursor: pointer;
+  color: var(--txt-dim); font-size: 1.05rem; line-height: 1; padding: 8px 6px; border-radius: 8px;
+}
+.grp-edit:hover { color: var(--accent); background: rgba(56, 189, 248, .12); }
 .grp-entry.repay { border-left-color: var(--green); }
 .grp-entry-main { flex: 1; min-width: 0; }
 .grp-entry-top { display: flex; align-items: center; gap: 8px; }
@@ -545,8 +551,10 @@ body.has-pickbar .fab { display: none; }
 }
 .txn-edit:hover { color: var(--accent); background: rgba(56, 189, 248, .12); }
 
-/* 刪除一律改以「向左滑動」觸發，平時不顯示右側 🗑 按鈕 */
+/* 交易明細等長列表：刪除一律改以「向左滑動」觸發，平時不顯示右側 🗑 按鈕 */
 .txn-x, .grp-x { display: none; }
+/* 總覽「近期動態」例外：每筆交易直接顯示 🗑，可一鍵刪除（免滑動） */
+.dash-recent .txn-x { display: inline-flex; align-items: center; }
 
 @media (max-width: 720px) {
   .stg-sum { grid-template-columns: repeat(2, 1fr); }

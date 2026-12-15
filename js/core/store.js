@@ -42,6 +42,8 @@ App.store = (function () {
       _customCats: [],
       _removedCats: [],
       _people: [],
+      _loanActions: {},   // { transactionId: 'lend'|'repay'|'borrow'|'collect' }（借貸動作，跨裝置同步）
+      _deleted: {},       // { id: ISO時間 } 墓碑：記錄已刪除的列，避免其他裝置把它們「合併」回來
       _meta: { version: VERSION, createdAt: new Date().toISOString() },
     };
   }
@@ -57,6 +59,8 @@ App.store = (function () {
       if (!Array.isArray(state._removedCats)) state._removedCats = []; // 向後相容：已刪除的預設分類
       if (!Array.isArray(state._people)) state._people = [];           // 向後相容：人物名單
       if (!Array.isArray(state.transfers)) state.transfers = [];       // 向後相容：帳戶轉帳
+      if (!state._loanActions || typeof state._loanActions !== 'object') state._loanActions = {};  // 向後相容：借貸動作
+      if (!state._deleted || typeof state._deleted !== 'object') state._deleted = {};              // 向後相容：刪除墓碑
     } else {
       state = emptyState();
     }
@@ -78,11 +82,38 @@ App.store = (function () {
     if (!Array.isArray(state._removedCats)) state._removedCats = Array.isArray(prev._removedCats) ? prev._removedCats : [];
     if (!Array.isArray(state._people)) state._people = Array.isArray(prev._people) ? prev._people : [];
     if (!Array.isArray(state.transfers)) state.transfers = [];
+    if (!state._loanActions || typeof state._loanActions !== 'object') state._loanActions = (prev._loanActions && typeof prev._loanActions === 'object') ? prev._loanActions : {};
+    if (!state._deleted || typeof state._deleted !== 'object') state._deleted = (prev._deleted && typeof prev._deleted === 'object') ? prev._deleted : {};
     App.data.rebuild(state._customCats, state._removedCats);
     notify('sync');
   }
 
   function persist() { safeSet(JSON.stringify(state)); }
+
+  // ── 借貸動作（loanAction）────────────────────────────────
+  // 存在交易物件上（本機）並快取於 state._loanActions（跟隨 app_state 上雲），
+  // 讓另一部裝置同步後仍能分辨「借出／還錢／借入／收回」。
+  function setLoanAction(id, action) {
+    if (!state._loanActions || typeof state._loanActions !== 'object') state._loanActions = {};
+    if (action) state._loanActions[id] = action; else delete state._loanActions[id];
+  }
+  function clearLoanAction(id) { if (state._loanActions) delete state._loanActions[id]; }
+
+  // ── 刪除墓碑（避免其他裝置把已刪除的列合併回來）──────────────
+  const DELETED_MAX = 600;
+  function markDeleted(ids) {
+    if (!state._deleted || typeof state._deleted !== 'object') state._deleted = {};
+    const at = new Date().toISOString();
+    (ids || []).forEach(id => { if (id) state._deleted[id] = at; });
+    const keys = Object.keys(state._deleted);
+    if (keys.length > DELETED_MAX + 200) {   // 只保留最新的一批，避免無限成長
+      keys.sort((a, b) => String(state._deleted[b]).localeCompare(String(state._deleted[a])));
+      const keep = {};
+      keys.slice(0, DELETED_MAX).forEach(k => { keep[k] = state._deleted[k]; });
+      state._deleted = keep;
+    }
+  }
+  function unmarkDeleted(id) { if (state._deleted) delete state._deleted[id]; }
 
   function get() { return state; }
 
@@ -253,7 +284,9 @@ App.store = (function () {
     Object.assign(a, patch); notify('account');
   }
   function deleteAccount(id) {
-    state.accounts = state.accounts.filter(a => a.id !== id); notify('account');
+    state.accounts = state.accounts.filter(a => a.id !== id);
+    markDeleted([id]);
+    notify('account');
   }
   /** 從交易重算各帳戶餘額（餘額 = 期初餘額 + 該帳戶交易淨變動）。
    *  可修正「餘額與交易不一致」的情況（如舊版刪除未回補）。
@@ -290,7 +323,7 @@ App.store = (function () {
     }
     notify('staging');
   }
-  function removeStaging(id) { state.staging = state.staging.filter(s => s.id !== id); notify('staging'); }
+  function removeStaging(id) { state.staging = state.staging.filter(s => s.id !== id); markDeleted([id]); notify('staging'); }
 
   /** 依交易類型對其帳戶餘額套用（sign=1 入帳）或反向沖銷（sign=-1）。
    *  入帳與刪除／還原共用同一套算法，確保餘額與交易始終對稱。 */
@@ -364,6 +397,7 @@ App.store = (function () {
     if (!tr) return false;
     state.transfers = state.transfers.filter(x => x.id !== id);
     applyTransferBalance(tr, -1);
+    markDeleted([id]);
     notify('transfer'); return true;
   }
 
@@ -380,8 +414,10 @@ App.store = (function () {
       splits: it.splits || null, source: it.source || 'manual',
     };
     state.transactions.push(tx);
+    if (it.loanAction) setLoanAction(tx.id, it.loanAction);
     applyBalance(tx, 1);
     state.staging = state.staging.filter(s => s.id !== id);
+    markDeleted([id]);           // 已入帳 → 其他裝置不應再看到這筆待驗證項目
     notify('post'); return tx;
   }
 
@@ -397,6 +433,7 @@ App.store = (function () {
     t.type = t.type || App.data.getCategory(t.categoryId).type;
     t.ledgerId = t.ledgerId || state.activeLedgerId;
     state.transactions.push(t);
+    if (t.loanAction) setLoanAction(t.id, t.loanAction);
     applyBalance(t, 1);
     notify('transaction'); return t.id;
   }
@@ -412,6 +449,7 @@ App.store = (function () {
       t.amountHKD = App.currency.toHKD(t.amount, t.currency);
     }
     if (patch.categoryId) t.type = App.data.getCategory(t.categoryId).type;
+    if (patch.loanAction !== undefined) setLoanAction(id, patch.loanAction);
     applyBalance(t, 1);                        // 以新資料套用到（可能已變更的）帳戶
     notify('transaction'); return true;
   }
@@ -432,6 +470,8 @@ App.store = (function () {
     state.transactions = state.transactions.filter(x => x.id !== id);
     applyBalance(t, -1);          // 對稱沖銷：刪除時把餘額加／減回去
     pushTrash([t]);
+    clearLoanAction(id);
+    markDeleted([id]);
     notify('transaction');
   }
   /** 批次刪除多筆交易（一次通知，供多選刪除使用） */
@@ -442,6 +482,8 @@ App.store = (function () {
     state.transactions = state.transactions.filter(t => !set.has(t.id));
     removed.forEach(t => applyBalance(t, -1));   // 逐筆對稱沖銷餘額
     pushTrash(removed);
+    removed.forEach(t => clearLoanAction(t.id));
+    markDeleted(Array.from(set));
     notify('transaction');
   }
 
@@ -455,6 +497,8 @@ App.store = (function () {
     const t = arr.splice(i, 1)[0];
     delete t._deletedAt;
     state.transactions.push(t);
+    if (t.loanAction) setLoanAction(t.id, t.loanAction);
+    unmarkDeleted(t.id);          // 還原後不再視為已刪除（否則同步時又會被過濾掉）
     applyBalance(t, 1);           // 還原時重新套用一次餘額變動
     notify('transaction');
     return true;
@@ -553,7 +597,7 @@ App.store = (function () {
   }
   function addGoal(g) { g.id = g.id || newId(); state.goals.push(g); notify('goal'); }
   function updateGoal(id, patch) { const g = state.goals.find(x => x.id === id); if (g) { Object.assign(g, patch); notify('goal'); } }
-  function deleteGoal(id) { state.goals = state.goals.filter(g => g.id !== id); notify('goal'); }
+  function deleteGoal(id) { state.goals = state.goals.filter(g => g.id !== id); markDeleted([id]); notify('goal'); }
 
   // ── 變更：群組 ───────────────────────────────────────────
   function groupsOf(ledgerId) {
@@ -602,11 +646,13 @@ App.store = (function () {
     notify('group');
     return true;
   }
-  function removeGroupEntry(id) { state.groupEntries = state.groupEntries.filter(e => e.id !== id); notify('group'); }
+  function removeGroupEntry(id) { state.groupEntries = state.groupEntries.filter(e => e.id !== id); markDeleted([id]); notify('group'); }
   /** 刪除整個群組及其所有墊支 / 還款紀錄 */
   function removeGroup(id) {
+    const gone = state.groupEntries.filter(e => e.groupId === id).map(e => e.id);
     state.groups = state.groups.filter(g => g.id !== id);
     state.groupEntries = state.groupEntries.filter(e => e.groupId !== id);
+    markDeleted([id].concat(gone));
     notify('group');
   }
 
@@ -624,9 +670,11 @@ App.store = (function () {
     const involved = (e) => e.groupId === groupId &&
       (e.payer === memberId || e.from === memberId || e.to === memberId ||
         (e.shares && Object.prototype.hasOwnProperty.call(e.shares, memberId)));
-    const n = state.groupEntries.filter(involved).length;
+    const gone = state.groupEntries.filter(involved).map(e => e.id);
+    const n = gone.length;
     g.members = g.members.filter(x => x.id !== memberId);
     state.groupEntries = state.groupEntries.filter(e => !involved(e));
+    markDeleted(gone);
     notify('group');
     return { ok: true, msg: '已刪除成員' + (n ? '，並移除 ' + n + ' 筆相關紀錄' : '') };
   }
@@ -642,6 +690,7 @@ App.store = (function () {
     transfersOf, addTransfer, deleteTransfer,
     addStaging, updateStaging, removeStaging, postStaging, postAllStaging,
     addTransaction, deleteTransaction, deleteTransactions, updateTransaction,
+    setLoanAction, clearLoanAction, markDeleted, unmarkDeleted,
     trashOf, restoreTrash, purgeTrash, clearTrash,
     customCategories, addCustomCategory, updateCustomCategory, deleteCustomCategory,
     removedCategories, removeBuiltinCategory, restoreBuiltinCategory,

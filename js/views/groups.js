@@ -14,25 +14,20 @@ App.views.groups = {
   title: '借錢清單',
   _filter: null,   // 目前篩選的人物名稱（null = 全部）
 
-  // 借貸動作定義：isIncome=false → 支出（loan_out）；true → 收入（loan_in）
-  _actions: {
-    lend:    { label: '借出', icon: '🤝', isIncome: false, desc: '我借錢給對方' },
-    repay:   { label: '還錢', icon: '💸', isIncome: false, desc: '我還錢給對方' },
-    borrow:  { label: '借入', icon: '📥', isIncome: true,  desc: '我向對方借錢' },
-    collect: { label: '收回', icon: '💰', isIncome: true,  desc: '對方還錢給我' },
-  },
+  // 借貸動作定義統一放在 App.data.loanActions（categories.js），
+  // 讓「借錢清單」與「總覽」以完全相同的方式解讀動作標籤。
 
   render(root) {
     const S = App.store, fmt = App.fmt;
     const led = S.get().activeLedgerId;
     const filter = this._filter || null;
-    const A = this._actions;
+    const A = App.data.loanActions;
 
     // 1) 一般交易的借貸紀錄（借出款項 loan_out / 收回借出 loan_in）
     const entries = S.ledgerTransactions(led)
       .filter(t => t.categoryId === 'loan_out' || t.categoryId === 'loan_in')
       .map(t => {
-        const act = t.loanAction || (t.categoryId === 'loan_in' ? 'collect' : 'lend');
+        const act = App.data.loanActionOf(t);
         return {
           id: t.id, kind: 'txn', date: t.date,
           who: (t.merchant || '').trim() || '（未指定對象）',
@@ -95,6 +90,7 @@ App.views.groups = {
               </div>
               <div class="grp-entry-meta"><span>${esc(r.date)}</span></div>
             </div>
+            ${r.kind === 'txn' ? `<button class="grp-edit" data-id="${r.id}" title="編輯" aria-label="編輯">✏️</button>` : ''}
             <button class="grp-x" data-id="${r.id}" data-kind="${r.kind}" title="刪除" aria-label="刪除">🗑</button>
           </div>
           <button class="swipe-del grp-del" data-id="${r.id}" data-kind="${r.kind}" aria-label="刪除">刪除</button>
@@ -143,7 +139,7 @@ App.views.groups = {
       </div>
 
       ${shown.length ? shown.map(personCard).join('') : '<div class="card"><div class="empty-state"><div>💳</div><div>尚無借貸紀錄</div><div class="muted tiny mt">點上方按鈕即可新增第一筆</div></div></div>'}
-      <div class="muted tiny mt mb">👆 手指向左滑動（或桌面按 🗑）可刪除紀錄。</div>`;
+      <div class="muted tiny mt mb">👆 每筆借貸可直接點 ✏️ 編輯、向左滑動（或桌面按 🗑）可刪除紀錄。</div>`;
 
     this._bind(root);
   },
@@ -162,6 +158,10 @@ App.views.groups = {
     if (clr) clr.addEventListener('click', (e) => { e.preventDefault(); this._filter = null; App.views.groups.render(root); });
 
     App.ui.bindSwipe(root);
+    root.querySelectorAll('.grp-edit').forEach(b => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._openForm(null, root, b.dataset.id);   // 帶 id → 進入編輯模式
+    }));
     root.querySelectorAll('.grp-del, .grp-x').forEach(b => b.addEventListener('click', async (e) => {
       e.stopPropagation();
       const id = b.dataset.id;
@@ -201,14 +201,15 @@ App.views.groups = {
     });
   },
 
-  /** 在本頁直接新增借貸紀錄（不跳傳統手動表單） */
-  _openForm(action, root) {
+  /** 開啟借貸紀錄表單：editId 有值 → 編輯既有紀錄，否則為新增 */
+  _openForm(action, root, editId) {
     const S = App.store, fmt = App.fmt;
-    const A = this._actions;
+    const A = App.data.loanActions;
     const led = S.get().activeLedgerId;
     const accounts = S.accountsOf(led);
     const today = fmt.date(new Date());
-    let act = A[action] ? action : 'lend';
+    const editing = editId ? S.get().transactions.find(t => t.id === editId) : null;
+    let act = editing ? App.data.loanActionOf(editing) : (A[action] ? action : 'lend');
 
     if (!accounts.length) {
       App.ui.openModal('新增借貸紀錄', `
@@ -229,7 +230,7 @@ App.views.groups = {
       return `<button type="button" class="btn sm ${k === act ? (d.isIncome ? 'green' : 'primary') : 'ghost'}" data-act="${k}">${d.icon} ${d.label}（${d.isIncome ? '收入' : '支出'}）</button>`;
     }).join('');
 
-    App.ui.openModal('新增借貸紀錄', `
+    App.ui.openModal(editing ? '編輯借貸紀錄' : '新增借貸紀錄', `
       <div class="field"><label>類型</label>
         <div class="flex wrap" style="gap:6px" id="lfActs">${tabsHtml}</div>
         <div class="muted tiny mt" id="lfActHint"></div>
@@ -247,16 +248,31 @@ App.views.groups = {
       <div class="field"><label>備註（可選）</label><input id="lfNote" placeholder="例：幫阿明墊支飯錢" /></div>
       <div class="flex between mt">
         <button class="btn ghost" id="lfCancel">取消</button>
-        <button class="btn primary" id="lfSave">➕ 記錄</button>
+        <button class="btn primary" id="lfSave">${editing ? '💾 儲存' : '➕ 記錄'}</button>
       </div>`, (body) => {
       const acctSel = body.querySelector('#lfAccount');
       const curSel = body.querySelector('#lfCurrency');
       const whoInput = body.querySelector('#lfWho');
+      const amtInput = body.querySelector('#lfAmount');
+      const noteInput = body.querySelector('#lfNote');
+      const dateInput = body.querySelector('#lfDate');
       const hint = body.querySelector('#lfActHint');
       const saveBtn = body.querySelector('#lfSave');
-      if (this._filter) whoInput.value = this._filter;
+
+      // 編輯模式：以既有紀錄預填欄位
+      if (editing) {
+        if (editing.accountId) acctSel.value = editing.accountId;
+        if (editing.currency) curSel.value = editing.currency;
+        whoInput.value = editing.merchant || '';
+        amtInput.value = editing.amount != null ? editing.amount : '';
+        noteInput.value = editing.note || '';
+        if (editing.date) dateInput.value = editing.date;
+      } else if (this._filter) {
+        whoInput.value = this._filter;
+      }
+
       const syncCur = () => { const a = S.accountById(acctSel.value); if (a) curSel.value = a.currency; };
-      syncCur();
+      if (!editing) syncCur();
       acctSel.addEventListener('change', syncCur);
 
       const paintAct = () => {
@@ -274,21 +290,26 @@ App.views.groups = {
       body.querySelector('#lfCancel').addEventListener('click', () => App.ui.closeModal());
       saveBtn.addEventListener('click', () => {
         const who = whoInput.value.trim();
-        const amount = parseFloat(body.querySelector('#lfAmount').value);
+        const amount = parseFloat(amtInput.value);
         const accountId = acctSel.value;
         const currency = curSel.value || (S.accountById(accountId) || {}).currency || 'HKD';
         const d = A[act];
         if (!who) return toast('請輸入對象（誰）');
         if (!amount || amount <= 0) return toast('請輸入正確金額');
-        S.addTransaction({
+        const payload = {
           accountId, categoryId: d.isIncome ? 'loan_in' : 'loan_out', amount, currency,
           merchant: who, loanAction: act,
-          date: body.querySelector('#lfDate').value || today,
-          note: body.querySelector('#lfNote').value.trim(),
+          date: dateInput.value || today,
+          note: noteInput.value.trim(),
           type: d.isIncome ? 'income' : 'expense',
-          source: '借錢清單',
-        });
-        toast('✅ 已記錄' + d.label + '（' + (d.isIncome ? '收入' : '支出') + '）');
+        };
+        if (editing) {
+          S.updateTransaction(editing.id, payload);
+          toast('✅ 已更新' + d.label);
+        } else {
+          S.addTransaction(Object.assign({ source: '借錢清單' }, payload));
+          toast('✅ 已記錄' + d.label + '（' + (d.isIncome ? '收入' : '支出') + '）');
+        }
         App.ui.closeModal();
         App.views.groups.render(root);
       });

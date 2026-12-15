@@ -593,7 +593,8 @@ function openTxEditor(id) {
   const catOpts = `<optgroup label="💸 支出">${D.listFor('expense').map(catOpt).join('')}</optgroup>
     <optgroup label="💰 收入">${D.listFor('income').map(catOpt).join('')}</optgroup>`;
 
-  const isLoanCat = (cid) => cid === 'loan_out' || cid === 'loan_in';
+  const isLoanCat = D.isLoanCat;
+  const prevAction = D.isLoanCat(t.categoryId) ? D.loanActionOf(t) : null;
 
   App.ui.openModal('✏️ 編輯交易', `
     <div class="row">
@@ -633,8 +634,14 @@ function openTxEditor(id) {
       const merchantField = $('#teMerchant').value.trim();
       // 借貸分類：以「借出/借入對象」作為商戶（人物），與手動表單一致
       const merchant = (isLoan && lender) ? lender : (merchantField || (type === 'income' ? '收入' : '手動支出'));
+      // 借貸動作：盡量沿用原本動作（借出/還錢/借入/收回）；若類別收支方向改變或原非借貸，改用預設。
+      let loanAction = null;
+      if (isLoan) {
+        const pa = prevAction && D.loanActions[prevAction];
+        loanAction = (pa && pa.isIncome === (type === 'income')) ? prevAction : (type === 'income' ? 'collect' : 'lend');
+      }
       S.updateTransaction(id, {
-        accountId, categoryId, amount, currency, merchant, type,
+        accountId, categoryId, amount, currency, merchant, type, loanAction,
         date: $('#teDate').value || App.fmt.date(new Date()),
         note: $('#teNote').value.trim(),
       });
