@@ -54,7 +54,7 @@ Deno.serve(async (req) => {
   if (!NVIDIA_API_KEY) return json(cors, { ok: false, error: "NVIDIA_API_KEY 未設定" }, 500);
 
   try {
-    const { messages, max_tokens = 2500, temperature = 0.2, json = false } = await req.json();
+    const { messages, max_tokens = 2500, temperature = 0.2, json: wantJson = false } = await req.json();
     if (!Array.isArray(messages) || !messages.length) {
       return json(cors, { ok: false, error: "messages 不可為空" }, 400);
     }
@@ -78,8 +78,8 @@ Deno.serve(async (req) => {
         }),
       });
 
-    let res = await callNvidia(!!json);
-    if (!res.ok && json && res.status === 400) res = await callNvidia(false);
+    let res = await callNvidia(!!wantJson);
+    if (!res.ok && wantJson && res.status === 400) res = await callNvidia(false);
 
     if (!res.ok) {
       const t = await res.text();
